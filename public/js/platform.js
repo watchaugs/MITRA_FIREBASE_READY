@@ -116,7 +116,13 @@ function showToastError(msg) {
 async function safeFetch(url, opts = {}) {
   const { silent = false, ...fetchOpts } = opts;
   try {
-    const res = await fetch(url, { ...fetchOpts, headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(fetchOpts.headers || {}) } });
+    // D5: one request path for the dashboard. MitraAPI.api (api-client.js)
+    // adds the sign-in token and, when it has expired, renews it with the
+    // refresh token and retries once — so the 7-day sign-in holds instead of
+    // ending when the 8-hour token runs out.
+    const send = (window.MitraAPI && window.MitraAPI.api)
+      || ((u, i) => fetch(u, { ...i, headers: { ...authHeaders(), ...(i.headers || {}) } }));
+    const res = await send(url, { ...fetchOpts, headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(fetchOpts.headers || {}) } });
     if (res.status === 401) {
       // FIX: session expiry handling
       showSessionExpired();
@@ -137,6 +143,10 @@ async function safeFetch(url, opts = {}) {
 }
 
 function showSessionExpired() {
+  // Once only, even when several requests fail together.
+  if (window.__mitraSessionEnding) return;
+  window.__mitraSessionEnding = true;
+  setTimeout(() => { window.__mitraSessionEnding = false; }, 5000);
   const banner = document.getElementById('session-expired-banner');
   if (banner) { banner.style.display = 'block'; }
   setTimeout(() => {

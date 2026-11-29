@@ -27,7 +27,9 @@
 
   async function api(url, opts = {}) {
     const token = localStorage.getItem('mitra_token') || '';
-    const res = await fetch(url, {
+    // D5: same request path as safeFetch (sign-in renewal on an expired token).
+    const send = (window.MitraAPI && window.MitraAPI.api) || fetch;
+    const res = await send(url, {
       ...opts,
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     });

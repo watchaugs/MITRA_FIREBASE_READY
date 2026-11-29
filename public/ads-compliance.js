@@ -24,7 +24,9 @@ function _authH(json = true) {
   return h;
 }
 async function _api(url, opts = {}) {
-  const res = await fetch(url, { ...opts, headers: { ..._authH(!(opts.body instanceof FormData)), ...(opts.headers || {}) } });
+  // D5: same request path as safeFetch (sign-in renewal on an expired token).
+  const send = (window.MitraAPI && window.MitraAPI.api) || fetch;
+  const res = await send(url, { ...opts, headers: { ..._authH(!(opts.body instanceof FormData)), ...(opts.headers || {}) } });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || ('Request failed (' + res.status + ')'));
   return data;

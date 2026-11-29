@@ -23,7 +23,15 @@
     return h;
   }
 
-  async function refresh() {
+  // One renewal at a time: the server rotates the refresh token and treats a
+  // re-used one as theft (it ends the whole session), so requests that hit
+  // 401 together must share a single renewal.
+  let renewing = null;
+  function refresh() {
+    if (!renewing) renewing = doRefresh().finally(() => { renewing = null; });
+    return renewing;
+  }
+  async function doRefresh() {
     const rt = getRefresh();
     if (!rt) throw new Error('No refresh token');
     const res = await fetch('/api/auth/refresh', {
@@ -33,9 +41,13 @@
     });
     if (!res.ok) throw new Error('Refresh failed');
     const d = await res.json();
-    if (d.token) localStorage.setItem(TOKEN_KEY, d.token);
+    // The server replies { access_token, refresh_token } (older code read
+    // only "token", so the renewed token was never saved).
+    const at = d.access_token || d.token;
+    if (!at) throw new Error('Refresh failed');
+    localStorage.setItem(TOKEN_KEY, at);
     if (d.refresh_token) localStorage.setItem(REFRESH_KEY, d.refresh_token);
-    return d.token;
+    return at;
   }
 
   /**
@@ -51,7 +63,10 @@
         init.headers = authHeaders(init.headers);
         res = await fetch(url, init);
       } catch (e) {
-        logoutLocal();
+        // Renewal refused (expired / signed out elsewhere): one notice, then
+        // the sign-in screen. The 401 is still returned to the caller.
+        if (typeof window.showSessionExpired === 'function') window.showSessionExpired();
+        else logoutLocal();
       }
     }
     return res;
@@ -76,20 +91,24 @@
   }
 
   function logoutLocal() {
-    // Clear only MITRA-owned keys (the original code did localStorage.clear())
-    Object.keys(localStorage).forEach(k => {
-      if (k.startsWith('mitra_') || k === 'token') localStorage.removeItem(k);
-    });
-    // Also call the server so the refresh-token family is revoked
+    // The dashboard's own sign-out (revokes the session on the server, clears
+    // the MITRA keys, shows the sign-in overlay). There is no /login.html.
+    if (typeof window.doLogout === 'function') return window.doLogout();
+    // Fallback if the dashboard script isn't loaded: read the refresh token
+    // BEFORE clearing, revoke it, clear MITRA keys, reload to the sign-in.
     const rt = getRefresh();
     if (rt) {
       fetch('/api/auth/logout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: rt }),
+        keepalive: true,
       }).catch(()=>{});
     }
-    location.replace('/login.html');
+    Object.keys(localStorage).forEach(k => {
+      if (k.startsWith('mitra_') || k === 'token') localStorage.removeItem(k);
+    });
+    location.replace('/');
   }
 
   // ── Idle warning ─────────────────────────────────────────────────────────
