@@ -8,6 +8,24 @@ const { sameState, isNational: isNationalState, toName } = require('../lib/state
 const { scopeState, canAccessState, filterByState } = require('../lib/stateScope');
 const { canGrantRole } = require('../middleware/auth');
 const { pickFields } = require('../lib/writeGuard');
+const { CONSENT_STATUSES } = require('../lib/consentStatus');
+
+// D3: consent numbers from count() queries (about 1 read per 1,000 records)
+// instead of reading every consent record on each page visit. Uses the
+// `status` field (lib/consentStatus.js); records written before this change
+// get it from scripts/backfill_consent_status.js (run once after deploy).
+async function consentCounts(db) {
+  const col = db.collection('consent_records');
+  const n = async (q) => (await q.count().get()).data().count;
+  const [total, granted, withdrawn, pending, purged, parental, verified_parental] = await Promise.all([
+    n(col),
+    ...CONSENT_STATUSES.map((s) => n(col.where('status', '==', s))),
+    // Erasure rewrites the record without these flags, so no purged filter is needed.
+    n(col.where('parental_consent', '==', true)),
+    n(col.where('verified_parental', '==', true)),
+  ]);
+  return { total, granted, withdrawn, pending, purged, parental, verified_parental };
+}
 // Student data requests must be actioned within this many days (privacy policy).
 const REQUEST_DUE_DAYS = 30;
 
@@ -153,9 +171,9 @@ router.post('/officers', requirePerm('perm_manage_compliance'), async (req, res)
 router.get('/dpdpa-report', requirePerm('perm_view_legal'), async (req, res) => {
   try {
     const db = getFirestore();
-    const [scoreDoc, consentSnap, purgeSnap] = await Promise.all([
+    const [scoreDoc, cc, purgeSnap] = await Promise.all([
       db.collection('compliance_settings').doc('_audit_score').get(),
-      db.collection('consent_records').get(),
+      consentCounts(db),
       db.collection('purge_log').limit(100).get(),
     ]);
     const score = scoreDoc.exists ? scoreDoc.data() : { score: 0, checks: [] };
@@ -164,9 +182,9 @@ router.get('/dpdpa-report', requirePerm('perm_view_legal'), async (req, res) => 
       compliance_score: score.score,
       checks:          score.checks || [],
       consent_summary: {
-        total:    consentSnap.size,
-        granted:  consentSnap.docs.filter(d => d.data().granted).length,
-        revoked:  consentSnap.docs.filter(d => !d.data().granted).length,
+        total:    cc.total,
+        granted:  cc.granted,
+        revoked:  cc.total - cc.granted,
       },
       purge_events: purgeSnap.docs.map(d => ({ id: d.id, ...d.data() })),
     });
@@ -275,6 +293,7 @@ router.post('/purge-user', requirePerm('perm_manage_compliance'), async (req, re
       student_id: `PURGED_${Date.now()}`,
       granted: false,
       purged: true,
+      status: 'purged',
       purged_at: new Date(),
       purged_by: req.user.id,
     }, { merge: false });
@@ -323,7 +342,8 @@ router.post('/run-auto-purge', requirePerm('perm_manage_compliance'), async (req
     const NOTICE_MS = 48 * 60 * 60 * 1000;
     const cutoff = Date.now() - 365 * 24 * 60 * 60 * 1000;
     const ms = (v) => (v && typeof v.toDate === 'function') ? v.toDate().getTime() : (v ? new Date(v).getTime() : 0);
-    const consentSnap = await db.collection('consent_records').get();
+    // Not-yet-erased records only (D3: `status`, see lib/consentStatus.js).
+    const consentSnap = await db.collection('consent_records').where('status', 'in', ['granted', 'withdrawn', 'pending']).get();
     const candidates = consentSnap.docs.filter(d => !d.data().purged);
     const toPurge = [];   // noticed 48+ h ago and still inactive
     const toNotice = [];  // inactive, not yet told
@@ -382,7 +402,7 @@ router.post('/run-auto-purge', requirePerm('perm_manage_compliance'), async (req
       }
       await doc.ref.set({
         student_id: `AUTOPURGED_${Date.now()}_${purged}`,
-        granted: false, purged: true,
+        granted: false, purged: true, status: 'purged',
         purged_at: new Date(), purged_by: 'auto_purge_manual_run',
       }, { merge: false });
       purged++;
@@ -420,11 +440,10 @@ router.get('/retention-policy', requirePerm('perm_view_legal'), async (req, res)
 router.get('/reports/summary', requirePerm('perm_manage_compliance'), async (req, res) => {
   try {
     const db   = getFirestore();
-    const snap = await db.collection('consent_records').get();
-    const all     = snap.docs.map(d => d.data());
-    const consented = all.filter(d => d.granted && !d.purged).length;
-    const purged    = all.filter(d => d.purged).length;
-    const pending   = all.filter(d => !d.granted && !d.purged).length;
+    const cc = await consentCounts(db);
+    const consented = cc.granted;
+    const purged    = cc.purged;
+    const pending   = cc.withdrawn + cc.pending; // not granted, not erased (as before)
 
     const scoreDoc  = await db.collection('compliance_settings').doc('_audit_score').get();
     const last_audit = scoreDoc.exists ? scoreDoc.data().audited_at : null;
@@ -434,7 +453,7 @@ router.get('/reports/summary', requirePerm('perm_manage_compliance'), async (req
     try { audit_events_recent = (await db.collection('audit_log').count().get()).data().count; } catch (_) {}
     try { mfa_enabled_users = (await db.collection('dashboard_users').where('mfa_required', '==', true).count().get()).data().count; } catch (_) {}
     res.json({
-      total_users: all.length,
+      total_users: cc.total,
       consented,
       pending,
       purged,
@@ -671,18 +690,17 @@ router.post('/data-requests/:id/action', requirePerm('perm_manage_compliance'), 
 router.get('/consent-counts', requirePerm('perm_manage_compliance'), async (req, res) => {
   try {
     const db   = getFirestore();
-    const snap = await db.collection('consent_records').get();
-    const all  = snap.docs.map(d => d.data());
+    const cc = await consentCounts(db);
     res.json({
-      total:     all.length,
-      granted:   all.filter(d => d.granted && !d.purged).length,
-      withdrawn: all.filter(d => !d.granted && !d.purged && d.revoked_at).length,
-      pending:   all.filter(d => !d.granted && !d.purged && !d.revoked_at).length,
+      total:     cc.total,
+      granted:   cc.granted,
+      withdrawn: cc.withdrawn,
+      pending:   cc.pending,
       // Parental consent count — records flagged by the /grant route.
       // verified_parental distinguishes true VPC (OTP/guardian-verified) from
       // a plain declared grant, once VPC is live.
-      parental:  all.filter(d => d.parental_consent === true && !d.purged).length,
-      verified_parental: all.filter(d => d.verified_parental === true && !d.purged).length,
+      parental:  cc.parental,
+      verified_parental: cc.verified_parental,
     });
   } catch (_) {
     res.json({ total: 0, granted: 0, withdrawn: 0, pending: 0, parental: 0, verified_parental: 0 });

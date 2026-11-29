@@ -24,7 +24,12 @@ const vt = require('../lib/videoTranscode');
 // In prod (STORAGE_BUCKET set):   files save to GCS bucket → later swapped to R2
 
 const ALLOWED_EXTENSIONS = new Set(['.unitypackage','.assetbundle','.unity','.glb','.gltf','.fbx','.obj','.zip','.png','.jpg','.jpeg','.webp','.mind','.mp3','.aac','.m4a','.wav','.ogg','.mp4','.webm','.mov','.m4v']);
-const arUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 },
+// D4: Cloud Run refuses any request over 32 MiB (HTTP/1) before it reaches
+// this code, so the old 500 MB limit could never be used; it only let one
+// upload hold up to 500 MB in this instance's 1 GiB of memory (local dev).
+// Videos go straight to storage (/video/start) and are not limited by this.
+const AR_UPLOAD_MAX_MB = 30;
+const arUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: AR_UPLOAD_MAX_MB * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     ALLOWED_EXTENSIONS.has(ext) ? cb(null, true) : cb(new Error(`Unsupported: ${ext}`));

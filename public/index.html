@@ -7055,6 +7055,8 @@ async function addLangAudio(assetId) {
   const fd = new FormData();
   fd.append('language', lang);
   fd.append('audio', file);
+  const tooBig = arTooBig(fd);
+  if (tooBig) return alert(tooBig);
   const res = await fetch(`/api/ar/assets/${encodeURIComponent(assetId)}/audio`, { method: 'POST', headers: authHeaders(), body: fd });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) return alert(j.error || 'Upload failed');
@@ -7465,6 +7467,8 @@ async function _narrUploadBatch(where, tags) {
   files.forEach(f => fd.append('audio', f, f.name));
   fd.append('languages', JSON.stringify(langs));
   Object.entries(tags).forEach(([k, v]) => fd.append(k, v || ''));
+  const tooBig = arTooBig(fd);
+  if (tooBig) return showToastError(tooBig);
   showToast(`⏳ Uploading ${files.length} narration file${files.length > 1 ? 's' : ''}…`);
   try {
     const r = await fetch('/api/ar/narration-studio/upload-multi', { method: 'POST', headers: authHeaders(), body: fd });
@@ -7862,6 +7866,19 @@ document.addEventListener('DOMContentLoaded', () => {
 // Upload + convert a video. The file goes straight to storage (signed link),
 // then the API converts it in 20-second pieces — each request stays far below
 // Firebase Hosting's 60 s limit. onProgress(pct 0–100, label). Returns job_id.
+// D4: Cloud Run accepts at most 32 MB per request; Google refuses anything
+// bigger before it reaches the server, with no clear message. Check here
+// first. Returns '' when the upload fits. (Videos upload straight to storage
+// and are not limited.)
+function arTooBig(fd) {
+  const MAX_MB = 30;
+  let bytes = 0;
+  for (const [, v] of fd.entries()) if (v instanceof Blob) bytes += v.size;
+  return bytes > MAX_MB * 1048576
+    ? `Too large to upload: ${(bytes / 1048576).toFixed(1)} MB. The limit is ${MAX_MB} MB per upload — use a smaller or compressed file.`
+    : '';
+}
+
 async function _arVideoUpload(file, quality, onProgress) {
   const prog = onProgress || (() => {});
   const api = async (url, body) => {
@@ -7939,6 +7956,12 @@ async function requestQualityEstimate(file) {
   try {
     const fd = new FormData();
     fd.append('model', file, file.name);
+    const tooBig = arTooBig(fd);
+    if (tooBig) {
+      if (analyzing) analyzing.textContent = '';
+      if (previewEl) previewEl.innerHTML = `<span style="color:var(--danger)">${escHtml(tooBig)}</span>`;
+      return;
+    }
     const token = localStorage.getItem('mitra_token') || '';
     const res = await fetch('/api/ar/estimate', {
       method: 'POST',
@@ -8054,6 +8077,9 @@ async function submitArUpload() {
       if (imageFile) formData.append('image', imageFile, imageFile.name);
       if (audioFile) formData.append('audio', audioFile, audioFile.name);
       if (mind) formData.append('mind', new Blob([mind], { type: 'application/octet-stream' }), 'targets.mind');
+      // Check before the page video is uploaded and converted, not after.
+      const tooBigAr = arTooBig(formData);
+      if (tooBigAr) throw new Error(tooBigAr);
       if (videoFile) {
         // Straight to storage, converted in steps, then linked by job id.
         statusEl.innerHTML = '<span style="color:var(--accent4)">⏳ Uploading and converting the page video…</span>';
@@ -8082,6 +8108,8 @@ async function submitArUpload() {
     formData.append('title', title);
     if (targetStates.length) formData.append('target_states', JSON.stringify(targetStates));
 
+    const tooBig = arTooBig(formData);
+    if (tooBig) throw new Error(tooBig);
     statusEl.innerHTML = '<span style="color:var(--accent4)">⏳ Uploading…</span>';
     document.getElementById('ar-ufname').textContent = 'Uploading...';
     let pct = 0;
@@ -8362,6 +8390,8 @@ function replaceArMedia(id, field) {
     const fd = new FormData();
     fd.append('file', inp.files[0]);
     fd.append('field', field);
+    const tooBig = arTooBig(fd);
+    if (tooBig) return showToastError(tooBig);
     showToast('⏳ Replacing ' + field + '…');
     // Plain fetch: safeFetch sets Content-Type JSON, which breaks a multipart body.
     const r = await fetch(`/api/ar/assets/${encodeURIComponent(id)}/replace`, { method: 'POST', headers: authHeaders(), body: fd });
@@ -9650,7 +9680,9 @@ async function sendNotification() {
     color         : document.getElementById('notif-color')?.value || null,
     image_url     : document.getElementById('notif-image')?.value?.trim() || null,
     emoji         : document.getElementById('notif-emoji')?.value?.trim() || null,
-    scheduled_at  : isScheduled ? scheduledAt : undefined
+    // The picker gives India time with no zone; send an exact instant so the
+    // server (which runs in UTC) doesn't read it 5 h 30 min late.
+    scheduled_at  : isScheduled ? new Date(scheduledAt).toISOString() : undefined
   };
 
   const endpoint = isScheduled ? '/api/notifications/schedule' : '/api/notifications/send';

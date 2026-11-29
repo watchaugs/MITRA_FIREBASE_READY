@@ -5,6 +5,7 @@
 'use strict';
 const router = require('express').Router();
 const { v4: uuidv4 } = require('uuid');
+const crypto = require('crypto');
 const { getFirestore } = require('../lib/firebase');
 const { authenticate, requirePerm } = require('../middleware/auth');
 // Student/teacher app tokens pass authenticate(); block them from staff-only routes.
@@ -396,8 +397,11 @@ router.post('/attempts/batch', async (req, res) => {
     for (let i = 0; i < mine.length; i += 400) {
       const batch = db.batch();
       mine.slice(i, i + 400).forEach(a => {
-        const ref = db.collection('quiz_attempts').doc(uuidv4());
-        batch.set(ref, { ...a, synced_at: new Date() });
+        // Same attempt → same document id, so a retried upload (reply lost,
+        // or a later chunk failed) overwrites instead of adding a duplicate.
+        const key = [a.student_id, a.quiz_id, a.completed_at].map(v => String(v ?? '')).join('|');
+        const id = a.completed_at ? crypto.createHash('sha256').update(key).digest('hex').slice(0, 40) : uuidv4();
+        batch.set(db.collection('quiz_attempts').doc(id), { ...a, synced_at: new Date() });
       });
       await batch.commit();
     }

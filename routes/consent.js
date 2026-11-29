@@ -90,8 +90,12 @@ router.post('/grant', consentLimiter, async (req, res) => {
     // Encrypt guardian PII at rest when a field-encryption key is configured.
     // If no key is set we fall back to the previous plaintext behaviour rather
     // than breaking consent saves — so this is safe to deploy before the key.
+    // D3: keep `status` in step (an erased record stays 'purged', as before
+    // it stayed out of the counts).
+    const prev = await db.collection('consent_records').doc(student_id).get();
+    const status = prev.exists && prev.data().purged ? 'purged' : 'granted';
     let record = {
-      student_id, consents, version, granted: true, granted_at: new Date(),
+      student_id, consents, version, granted: true, granted_at: new Date(), status,
       parental_consent: true, guardian_name: guardian,
       // Declared consent is always true here. verified_parental is true only
       // when the server confirms BOTH: the phone was OTP-verified at sign-in
@@ -126,8 +130,12 @@ router.post('/revoke', authenticate, async (req, res) => {
       return res.status(403).json({ error: 'You can only revoke your own consent' });
     }
     const db = getFirestore();
-    await db.collection('consent_records').doc(student_id).set(
-      { student_id, granted: false, revoked_at: new Date() },
+    const ref = db.collection('consent_records').doc(student_id);
+    // D3: keep `status` in step (an erased record stays 'purged').
+    const prev = await ref.get();
+    const status = prev.exists && prev.data().purged ? 'purged' : 'withdrawn';
+    await ref.set(
+      { student_id, granted: false, revoked_at: new Date(), status },
       { merge: true }
     );
     res.json({ success: true });
