@@ -20,13 +20,6 @@ const { scopeState } = require('../lib/stateScope');
 router.use(authenticate);
 
 const TEMPLATE_PATH = path.join(__dirname, '..', 'assets', 'MITRA_Monthly_Report_Template.pptx');
-const DEFAULT = '—';
-const MONTHS = ['January','February','March','April','May','June',
-                'July','August','September','October','November','December'];
-
-const n  = v => (v === null || v === undefined || Number.isNaN(v)) ? DEFAULT : Number(v).toLocaleString('en-IN');
-const pc = (part, whole) => whole > 0 ? `${((part / whole) * 100).toFixed(1)}%` : DEFAULT;
-const mins = v => (v || v === 0) ? `${Number(v).toFixed(1)}` : DEFAULT;
 
 /**
  * Compute the data map from Firestore telemetry_sessions. Robust by design:
@@ -37,7 +30,6 @@ async function buildReportData({ month, scope, gender }) {
   // Refresh (report_builder.buildTokenMap → report_cache/ppt__<scope>). This
   // route just reads that cache — no BigQuery, no Firestore scan, no compute at
   // download. Run "Sync telemetry" then "Refresh" on the dashboard to populate.
-  const DEFAULT_LABEL = '—';
   try {
     const db = require('../lib/firebase').getFirestore();
     const slug = String(scope || 'All India').replace(/[^A-Za-z0-9]+/g, '_');

@@ -16,7 +16,7 @@ const { rowsToXlsx, rowsToCsv } = require('../lib/sheetExport');
 const { authenticate, requirePerm } = require('../middleware/auth');
 const { runQuery, FQ_TABLE } = require('../lib/bq');
 const { runExport } = require('../lib/telemetry_exporter');
-const { isNational, sameState, stateKeys, toName } = require('../lib/states');
+const { sameState, stateKeys, toName } = require('../lib/states');
 const { scopeState } = require('../lib/stateScope');
 
 router.use(authenticate);
@@ -364,8 +364,8 @@ router.get('/snapshot-live', requirePerm('perm_view_analytics'), async (req, res
       } catch (_) { return []; } // missing index / no data → empty, never 500
     };
 
-    const [sessions, arViews, quiz] = await Promise.all([
-      pull('sessions'), pull('ar_views'), pull('quiz_attempts'),
+    const [sessions, arViews] = await Promise.all([
+      pull('sessions'), pull('ar_views'),
     ]);
 
     const num = v => Number(v) || 0;

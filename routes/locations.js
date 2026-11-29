@@ -1,7 +1,7 @@
 'use strict';
 const { State, City } = require('country-state-city');
 const router = require('express').Router();
-const { authenticate, requirePerm } = require('../middleware/auth');
+const { authenticate } = require('../middleware/auth');
 const { toName } = require('../lib/states');
 router.use(authenticate);
 

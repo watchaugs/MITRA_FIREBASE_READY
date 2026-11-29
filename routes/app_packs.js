@@ -85,7 +85,7 @@ function checkPack(type, pack) {
     });
     need(d.heroes === undefined || Array.isArray(d.heroes), 'data.heroes must be a list');
     for (const [k, v] of Object.entries(d.emblems || {})) need(isStr(v) && v.includes('<'), `emblems.${k} must be SVG shapes`);
-    for (const [k, v] of Object.entries(d.masks || {})) need(isStr(v) && /^[MmLlCcQqAaZzHhVvSsTt0-9 .,\-]+$/.test(v), `masks.${k} must be SVG path data (M… L… Z)`);
+    for (const [k, v] of Object.entries(d.masks || {})) need(isStr(v) && /^[MmLlCcQqAaZzHhVvSsTt0-9 .,-]+$/.test(v), `masks.${k} must be SVG path data (M… L… Z)`);
     (d.chunks || []).forEach((c, i) => {
       need(isObj(c) && HERO_LAYERS.includes(c.layer), `chunks[${i}].layer must be one of ${HERO_LAYERS.join(', ')}`);
       need(isObj(c) && isStr(c.svg) && c.svg.includes('<'), `chunks[${i}].svg must be SVG shapes`);

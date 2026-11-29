@@ -2,7 +2,7 @@
 const router = require('express').Router();
 const { getFirestore } = require('../lib/firebase');
 const { authenticate } = require('../middleware/auth');
-const { encryptFields, decryptFields } = require('../lib/fieldCrypto');
+const { encryptFields } = require('../lib/fieldCrypto');
 const SENSITIVE_CONSENT_FIELDS = ['guardian_name', 'guardian_email', 'guardian_phone', 'student_name'];
 const { createRateLimiter } = require('../middleware/rateLimiter');
 const consentLimiter = createRateLimiter({ windowMs: 900000, max: 60, message: 'Too many consent requests — try again shortly.' });

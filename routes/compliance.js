@@ -806,7 +806,6 @@ router.get('/consent-log/export', requirePerm('perm_export_data'), async (req, r
 // ── Change #30: Generic compliance checklist export ───────────────────────
 router.get('/export', requirePerm('perm_export_data'), async (req, res) => {
   try {
-    const db     = getFirestore();
     const result = await liveScore();
     const format = (req.query.format || 'xlsx').toLowerCase();
     const rows = result.checks.map(c => ({

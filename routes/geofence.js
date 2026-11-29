@@ -1,6 +1,5 @@
 'use strict';
 const router = require('express').Router();
-const https  = require('https');
 const { v4: uuidv4 } = require('uuid');
 const { getFirestore } = require('../lib/firebase');
 const { stripFields } = require('../lib/writeGuard');

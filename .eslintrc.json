@@ -5,7 +5,7 @@
   "extends": "eslint:recommended",
   "ignorePatterns": ["node_modules/", "public/"],
   "rules": {
-    "no-unused-vars": ["warn", { "args": "none", "caughtErrors": "none" }],
+    "no-unused-vars": ["warn", { "args": "none", "caughtErrors": "none", "ignoreRestSiblings": true }],
     "no-empty": ["warn", { "allowEmptyCatch": true }],
     "no-useless-escape": "warn",
     "no-irregular-whitespace": ["error", { "skipRegExps": true, "skipStrings": true }]
