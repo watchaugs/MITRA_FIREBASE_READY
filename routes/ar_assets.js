@@ -580,9 +580,35 @@ async function studentLessonIds(db, req) {
   return ids;
 }
 
+// Recycle bin: an archived asset whose 30 days have passed is deleted for good
+// (files + record) when a content approver opens the AR Assets list — no
+// scheduler. At most once every 10 minutes per server instance; audited.
+let _lastBinPurge = 0;
+async function purgeExpiredArchived(db, actor) {
+  if (Date.now() - _lastBinPurge < 10 * 60000) return [];
+  _lastBinPurge = Date.now();
+  const snap = await db.collection('ar_assets').where('status', '==', 'archived').get();
+  const done = [];
+  for (const d of snap.docs) {
+    const a = d.data();
+    const v = a.purge_after;
+    const due = v && typeof v.toDate === 'function' ? v.toDate() : (v ? new Date(v) : null);
+    if (!due || isNaN(due.getTime()) || due.getTime() > Date.now()) continue;
+    await purgeAssetFiles(d.id, a);
+    await d.ref.delete();
+    await db.collection('audit_log').add({ action: 'ar_asset_purged', actor, detail: { asset_id: d.id, title: a.title || a.original_name || null, auto: true, reason: '30 days in the recycle bin' }, created_at: new Date() }).catch(() => {});
+    done.push(d.id);
+  }
+  if (done.length) log.info({ count: done.length }, 'Recycle bin: expired assets purged');
+  return done;
+}
+
 router.get('/assets', async (req, res) => {
   try {
     const db   = getFirestore();
+    if (!isAppCaller(req) && (req.user.perm_approve_content || req.user.role === 'master_admin')) {
+      await purgeExpiredArchived(db, req.user.id).catch((e) => log.warn({ err: e.message }, 'Recycle bin purge failed'));
+    }
     const snap = await db.collection('ar_assets').limit(100).get();
     let rows   = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     if (isAppCaller(req)) {

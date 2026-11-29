@@ -458,7 +458,7 @@ const CERTIN_ITEMS = [
   { key: 'certin_log_retention', label: '180-Day Log Retention', req: 'Keep system logs for at least 180 days in India' },
   { key: 'certin_ntp', label: 'NTP Clock Sync', req: 'Synchronise system clocks with NTP (Cloud Run does this)' },
   { key: 'certin_cloud_logs', label: 'Cloud Service Log Retention', req: 'Retain cloud service logs' },
-  { key: 'certin_ir_plan', label: 'Incident Response Plan', req: 'Documented incident response procedure (incident-response.html)' },
+  { key: 'certin_ir_plan', label: 'Incident Response Plan', req: 'Documented incident response procedure (docs/incident-response.html in the dashboard repo)' },
   { key: 'certin_vapt', label: 'Vulnerability Assessment', req: 'Regular VAPT conducted' },
 ];
 let _complianceSettings = {};
