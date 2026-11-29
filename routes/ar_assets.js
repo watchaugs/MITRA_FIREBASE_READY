@@ -126,7 +126,7 @@ router.get('/model-specs', (req, res) => res.json(MODEL_SPECS));
 // A state officer changes only assets aimed at their own state (publish,
 // unpublish, edit, delete, release, media …). National staff are unaffected.
 router.param('id', guardTargets('ar_assets'));
-const OUT_OF_STATE = (req) => ({ error: `Your account can only manage ${scopeState(req)}.` });
+const { OUT_OF_STATE } = require('../lib/http');
 
 router.post('/estimate', requirePerm('perm_upload_unity'),
   (req, res, next) => arUpload.single('model')(req, res, err => err ? res.status(400).json({ error: err.message }) : next()),

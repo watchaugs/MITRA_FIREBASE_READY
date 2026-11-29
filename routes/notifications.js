@@ -22,8 +22,7 @@ const { v4: uuidv4 } = require('uuid');
 const { authenticate, requirePerm } = require('../middleware/auth');
 const { requireStateMatch } = require('../lib/stateScope');
 // Student/teacher app tokens pass authenticate(); block them from staff-only routes.
-const staffOnly = (req, res, next) => (['student', 'teacher'].includes(req.user?.role)
-  ? res.status(403).json({ error: 'Dashboard staff only' }) : next());
+const { staffOnly } = require('../lib/http');
 const { getFirestore }              = require('../lib/firebase');
 const { State }                     = require('country-state-city');
 const log = require('../lib/logger');

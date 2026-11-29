@@ -223,7 +223,7 @@ router.use(authenticate, requirePerm('perm_publish_apps'));
 // A state publisher changes only packs aimed at their own state; all-India
 // packs stay with national staff.
 router.param('id', guardTargets(COLL));
-const OUT_OF_STATE = (req) => ({ error: `Your account can only manage ${scopeState(req)}.` });
+const { OUT_OF_STATE } = require('../lib/http');
 
 router.get('/template/:type', (req, res) => {
   const t = TEMPLATES[req.params.type];

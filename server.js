@@ -26,6 +26,7 @@ const morgan = require('morgan');
 const compression = require('compression');
 
 const log = require('./lib/logger');
+require('./lib/asyncErrors'); // D6: async route errors reach the global error handler
 const secrets = require('./lib/secrets');
 
 const { authLimiter, apiLimiter, complianceLimiter, notifSendLimiter, createRateLimiter } = require('./middleware/rateLimiter');
@@ -255,6 +256,7 @@ async function boot() {
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, _next) => {
     log.error({ err: err.message, stack: err.stack, reqId: req.id, path: req.path }, 'Unhandled error');
+    if (res.headersSent) return _next(err); // already answered: let Express close it
     if (err.message?.startsWith('CORS:')) {
       return res.status(403).json({ error: 'Origin not permitted', reqId: req.id });
     }

@@ -11,8 +11,7 @@ const log = require('../lib/logger');
 const { isAppCaller } = require('../lib/release');
 // Campaign details, impressions and KPIs are for dashboard staff; the app only
 // lists live ads (GET /) and posts impressions/engagement (Low, CWE-284).
-const staffOnly = (req, res, next) => (isAppCaller(req)
-  ? res.status(403).json({ error: 'Dashboard staff only' }) : next());
+const { staffOnly, OUT_OF_STATE } = require('../lib/http');
 const tms = (v) => (v && typeof v.toDate === 'function') ? v.toDate().getTime() : (v ? new Date(v).getTime() : null);
 // A campaign reaches phones only when it is live (or scheduled and its start
 // date has passed) and it has not expired.
@@ -295,7 +294,7 @@ async function noticeScopeError(b) {
 
 // A state officer changes only campaigns aimed at their own state.
 router.param('id', guardTargets('ad_campaigns'));
-const OUT_OF_STATE = (req) => ({ error: `Your account can only manage ${scopeState(req)}.` });
+
 
 router.post('/', requirePerm('perm_manage_ads'), async (req, res) => {
   try {

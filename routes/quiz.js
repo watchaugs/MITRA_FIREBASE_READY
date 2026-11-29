@@ -9,8 +9,7 @@ const crypto = require('crypto');
 const { getFirestore } = require('../lib/firebase');
 const { authenticate, requirePerm } = require('../middleware/auth');
 // Student/teacher app tokens pass authenticate(); block them from staff-only routes.
-const staffOnly = (req, res, next) => (['student', 'teacher'].includes(req.user?.role)
-  ? res.status(403).json({ error: 'Dashboard staff only' }) : next());
+const { staffOnly, OUT_OF_STATE } = require('../lib/http');
 const { visibleInState, parseTargetStates, canTouchTargets, scopedTargets, guardTargets, scopeState } = require('../lib/stateScope');
 const { toName, sameState, unknownStates, UNKNOWN_STATE_MSG } = require('../lib/states');
 const { isAppCaller, isReleased, cleanRelease, mergeStateRelease } = require('../lib/release');
@@ -309,7 +308,7 @@ router.get('/:id/questions', async (req, res) => {
 // A state officer changes only quizzes aimed at their own state (edit, publish,
 // pause, release, translate, delete). National staff are unaffected.
 router.param('id', guardTargets('quizzes'));
-const OUT_OF_STATE = (req) => ({ error: `Your account can only manage ${scopeState(req)}.` });
+
 
 router.post('/', requirePerm('perm_edit_curriculum'), async (req, res) => {
   try {

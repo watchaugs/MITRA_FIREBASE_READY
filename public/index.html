@@ -10148,6 +10148,27 @@ window.showPage = function showPage(pageId, topBtn, sbBtn) {
     const norm  = { 'milky-way': 'milkyway', 'deep-void': 'deepvoid' };
     typeof applyDashTheme === 'function' && applyDashTheme(norm[saved] || saved);
   }
+  // D5: these came from two later wrappers of showPage, now merged here so
+  // there is one showPage and each page loads its data once (the Ads page was
+  // loaded twice: here and in the old "master" wrapper).
+  if (pageId === 'users') {
+    if (!window._umInited) { window._umInited = true; initUserManagementPage(); }
+    else loadUserList();
+  }
+  if (pageId === 'compliance') {
+    setTimeout(function() {
+      if (typeof initCompliancePage === 'function') initCompliancePage();
+      loadComplianceScore();
+    }, 100);
+  }
+  if (pageId === 'dashboard') setTimeout(loadHomeDashboard, 300);
+  if (pageId === 'curriculum') setTimeout(() => loadCurriculumFromServer(), 200);
+  if (pageId === 'settings') {
+    setTimeout(function(){ if (typeof loadMyProfile === 'function') loadMyProfile(); }, 100);
+  }
+  if (pageId === 'app-builder') {
+    setTimeout(function(){ if (typeof loadDeployedApps === 'function') loadDeployedApps(); }, 100);
+  }
 };
 
 // ════════════════════════════════════════════════════════════════
@@ -10864,17 +10885,7 @@ async function actionDataRequest(id, status) {
 // loadNotifAnalyticsSubTab — canonical version defined above
 // Hook into switchAnTab
 
-// ════════════════════════════════════════════════════════════════════════════
-// HOOK: showPage for user management and compliance init
-// ════════════════════════════════════════════════════════════════════════════
-const _showPagePrev = window.showPage;
-window.showPage = function(pageId, topBtn, sbBtn) {
-  _showPagePrev(pageId, topBtn, sbBtn);
-  if (pageId === 'users') {
-    if (!window._umInited) { window._umInited = true; initUserManagementPage(); }
-    else loadUserList();
-  }
-};
+// (D5) The users-page hook moved into showPage above.
 
 // Init compliance checklist on page load if legal page is active
 document.addEventListener('DOMContentLoaded', () => {
@@ -11443,62 +11454,7 @@ document.addEventListener('DOMContentLoaded', function() {
   }
 });
 
-// ═══════════════════════════════════════════════════════════════════════════
-// MASTER PAGE NAVIGATION HOOK - Consolidated Single Hook
-// ═══════════════════════════════════════════════════════════════════════════
-
-(function() {
-  // Prevent duplicate installation
-  if (window._masterPageHookInstalled) return;
-  window._masterPageHookInstalled = true;
-
-  const originalShowPage = window.showPage;
-  if (typeof originalShowPage !== 'function') {
-    console.warn('⚠️ showPage function not found');
-    return;
-  }
-
-  // Enhanced showPage that handles all page-specific loading
-  window.showPage = function(pageId, btn, sbBtn) {
-    // Call original first (forward all three args so the collapsed-sidebar
-    // active highlight applies too).
-    originalShowPage(pageId, btn, sbBtn);
-
-    // Page-specific actions
-    if (pageId === 'advertisements') {
-      setTimeout(function() {
-        if (typeof initAdCharts === 'function') initAdCharts();
-        if (typeof loadAdStats === 'function') loadAdStats();
-        if (typeof loadAdCampaigns === 'function') loadAdCampaigns();
-      }, 100);
-    }
-
-    if (pageId === 'compliance') {
-      setTimeout(function() {
-        if (typeof initCompliancePage === 'function') initCompliancePage();
-        loadComplianceScore();
-      }, 100);
-    }
-
-    if (pageId === 'dashboard') {
-      setTimeout(loadHomeDashboard, 300);
-    }
-
-    if (pageId === 'curriculum') {
-      setTimeout(() => loadCurriculumFromServer(), 200);
-    }
-
-    if (pageId === 'settings') {
-      setTimeout(function(){ if (typeof loadMyProfile === 'function') loadMyProfile(); }, 100);
-    }
-
-    if (pageId === 'app-builder') {
-      setTimeout(function(){ if (typeof loadDeployedApps === 'function') loadDeployedApps(); }, 100);
-    }
-  };
-
-  console.log('✅ Master navigation hook installed');
-})();
+// (D5) The page-loading hooks moved into showPage (one function now).
 
 // Initial page load handlers
 document.addEventListener('DOMContentLoaded', function() {
