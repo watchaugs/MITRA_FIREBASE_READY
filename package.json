@@ -28,8 +28,6 @@
     "draco3dgltf": "^1.5.9",
     "exceljs": "^4.4.0",
     "express": "^4.19.2",
-    "express-rate-limit": "^7.4.0",
-    "express-validator": "^7.1.0",
     "ffmpeg-static": "^5.2.0",
     "file-type": "^22.3.0",
     "firebase-admin": "^14.0.0",
