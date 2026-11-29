@@ -110,10 +110,28 @@
 <p>These Terms are governed by the laws of the Republic of India. Any disputes shall first be resolved through mediation. If unresolved, disputes shall be subject to the exclusive jurisdiction of courts in New Delhi, India.</p>
 
 <h2>11. Contact</h2>
-<p>For questions about these Terms: <a href="mailto:legal@mitra.gov.in">legal@mitra.gov.in</a></p>
+<!-- Filled from Legal & Compliance → Officers on the dashboard (GET /api/public/contact). -->
+<p>For questions about these Terms, contact the Grievance Officer: <span id="go-line">shown in the MITRA app under Profile → Grievance &amp; Data Protection</span>.</p>
 
 <footer>
-  <p>© 2025 MITRA EdTech Platform | Terms of Service v2.0 | <a href="privacy-policy.html">Privacy Policy</a> | <a href="mailto:legal@mitra.gov.in">Contact</a></p>
+  <p>© 2025 MITRA EdTech Platform | Terms of Service v2.0 | <a href="privacy-policy.html">Privacy Policy</a> | <a href="privacy-policy.html#contact">Contact</a></p>
 </footer>
+<script>
+(function () {
+  fetch('/api/public/contact').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    var o = d && d.grievance_officer, el = document.getElementById('go-line');
+    if (!o || !el) return;
+    el.textContent = '';
+    el.appendChild(document.createTextNode(o.name || ''));
+    if (o.email) {
+      el.appendChild(document.createTextNode(' \u00b7 '));
+      var a = document.createElement('a');
+      a.href = 'mailto:' + o.email; a.textContent = o.email;
+      el.appendChild(a);
+    }
+    if (o.phone) el.appendChild(document.createTextNode(' \u00b7 ' + o.phone));
+  }).catch(function () {});
+})();
+</script>
 </body>
 </html>
