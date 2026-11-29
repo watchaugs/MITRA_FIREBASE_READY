@@ -3525,6 +3525,9 @@ document.addEventListener('DOMContentLoaded', () => {
       #dpo-command-center input:checked + span + .slider-dot { transform: translateX(20px); }
   </style>
 
+  <!-- POLICIES: Privacy Policy & Terms, written and published here (public/legal-policies.js) -->
+  <div class="card" id="legal-policies-section" style="margin-bottom:24px"></div>
+
   <!-- COMPLIANCE SCORE BANNER -->
   <div style="background:linear-gradient(135deg,rgba(16,185,129,.08),rgba(99,102,241,.08));border:1px solid rgba(16,185,129,.2);border-radius:var(--radius-lg);padding:20px;margin-bottom:20px;display:flex;align-items:center;gap:20px;flex-wrap:wrap">
     <div style="text-align:center;min-width:80px">
@@ -10159,6 +10162,7 @@ window.showPage = function showPage(pageId, topBtn, sbBtn) {
     setTimeout(function() {
       if (typeof initCompliancePage === 'function') initCompliancePage();
       loadComplianceScore();
+      if (typeof initLegalPolicies === 'function') initLegalPolicies();
     }, 100);
   }
   if (pageId === 'dashboard') setTimeout(loadHomeDashboard, 300);
@@ -10301,6 +10305,7 @@ async function loadNotifAnalyticsSubTab() {
   
 <script src="/api-client.js" defer></script>
 <script src="/ads-compliance.js"></script>
+<script src="/legal-policies.js"></script>
 
 <script>
 // ════════════════════════════════════════════════════════════════════════════
