@@ -1394,27 +1394,8 @@ function studioFileName(item, ext) {
   return (item.name || narrationBaseName(item) || 'narration') + (ext || '.m4a');
 }
 
-// ── Long-text handling for Bhashini ──────────────────────────────────────────
-// Split narration into sentence-sized chunks (~450 chars) so long scripts
-// don't hit the engine's request limits; very long sentences are hard-wrapped.
-function splitForBhashini(text, max = 450) {
-  const sentences = String(text || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?।॥])\s+/);
-  const out = [];
-  let cur = '';
-  for (const sn of sentences) {
-    if (!sn) continue;
-    if (cur && (cur.length + 1 + sn.length) > max) { out.push(cur); cur = sn; }
-    else cur = cur ? cur + ' ' + sn : sn;
-    while (cur.length > max) {
-      let cut = cur.lastIndexOf(' ', max);
-      if (cut < max / 2) cut = max;
-      out.push(cur.slice(0, cut).trim());
-      cur = cur.slice(cut).trim();
-    }
-  }
-  if (cur) out.push(cur);
-  return out;
-}
+// splitForBhashini moved to lib/bhashiniText.js (shared with the policy translation).
+const { splitForBhashini } = require('../lib/bhashiniText');
 // Join several WAV buffers (same format, as Bhashini returns) into one WAV.
 function _wavParts(buf) {
   if (!buf || buf.length < 12 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') return null;

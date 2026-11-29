@@ -94,8 +94,16 @@ router.post('/grant', consentLimiter, async (req, res) => {
     // it stayed out of the counts).
     const prev = await db.collection('consent_records').doc(student_id).get();
     const status = prev.exists && prev.data().purged ? 'purged' : 'granted';
+    // The Privacy Policy version in force when this consent was given (from
+    // Legal & Compliance → Policies; 0 = none published yet). Read here, not
+    // taken from the app, so the record shows what was really in force.
+    let policy_version = 0;
+    try {
+      const pub = await db.collection('legal_published').doc('privacy').get();
+      if (pub.exists) policy_version = Number(pub.data().version) || 0;
+    } catch (_) { /* keep 0 */ }
     let record = {
-      student_id, consents, version, granted: true, granted_at: new Date(), status,
+      student_id, consents, version, granted: true, granted_at: new Date(), status, policy_version,
       parental_consent: true, guardian_name: guardian,
       // Declared consent is always true here. verified_parental is true only
       // when the server confirms BOTH: the phone was OTP-verified at sign-in

@@ -229,6 +229,7 @@ async function boot() {
   app.use('/api/compliance/purge-user',     complianceLimiter);
   app.use('/api/compliance/run-auto-purge', complianceLimiter);
   app.use('/api/compliance',   complianceRoutes);
+  app.use('/api/legal',        require('./routes/legal_docs')); // Legal & Compliance → Policies
   const consentLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: 'Too many consent requests.' });
   app.use('/api/consent',      consentLimiter, consentRoutes);
   app.use('/api/public',       require('./routes/public_contact')); // DPO / grievance contact for the policy page

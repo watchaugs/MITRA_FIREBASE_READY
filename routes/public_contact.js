@@ -35,4 +35,32 @@ router.get('/contact', async (req, res) => {
   }
 });
 
+// ── GET /legal/:doc?lang=hi — the published Privacy Policy or Terms ──────────
+// For the public web pages. The app reads legal_published straight from
+// Firestore instead (works offline, no server call). A language that has not
+// been reviewed for this version falls back to English.
+router.get('/legal/:doc', async (req, res) => {
+  const { DOCS } = require('../lib/legalDocs');
+  const doc = String(req.params.doc || '');
+  if (!DOCS.includes(doc)) return res.status(404).json({ error: 'Unknown document' });
+  try {
+    const db = getFirestore();
+    const ref = db.collection('legal_published').doc(doc);
+    const meta = await ref.get();
+    if (!meta.exists) return res.status(404).json({ error: 'Not published yet' });
+    const m = meta.data();
+    const want = String(req.query.lang || 'en').toLowerCase();
+    const lang = (m.languages || []).includes(want) ? want : 'en';
+    const body = await ref.collection('langs').doc(lang).get();
+    res.set('Cache-Control', 'public, max-age=300');
+    res.json({
+      doc, version: m.version, lang, languages: m.languages || [],
+      published_at: m.published_at && m.published_at.toDate ? m.published_at.toDate().toISOString() : m.published_at,
+      external_url: m.external_url || '', text: body.exists ? body.data().text : '',
+    });
+  } catch (_) {
+    res.status(503).json({ error: 'Policy unavailable right now' });
+  }
+});
+
 module.exports = router;

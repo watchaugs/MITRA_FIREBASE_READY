@@ -242,6 +242,19 @@ service cloud.firestore {
     // Admins read everything. The signed-in app may read ONLY the two public
     // officer-contact docs (Grievance Officer / DPO) — meant to be publicly
     // listed under the DPDPA.
+    // Published Privacy Policy / Terms (Legal & Compliance → Policies): public
+    // text, read by the app (also before sign-in). Written only by the server.
+    // Drafts (legal_drafts) and the version archive (legal_versions) have no
+    // rule, so the app cannot read them.
+    match /legal_published/{doc} {
+      allow read: if true;
+      allow write: if false;
+      match /langs/{lang} {
+        allow read: if true;
+        allow write: if false;
+      }
+    }
+
     match /compliance_settings/{settingId} {
       allow read: if isAdmin()
         || (isAuth() && settingId in ['grievance_officer', 'dpo_info']);
