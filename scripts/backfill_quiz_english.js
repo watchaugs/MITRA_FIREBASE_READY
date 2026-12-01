@@ -7,13 +7,14 @@
 // Usage (Cloud Shell, repo root, after `npm ci --omit=dev` and
 // `gcloud auth application-default login`):
 //   GCP_PROJECT_ID=watchaugs-mitra BHASHINI_USER_ID=... BHASHINI_API_KEY=... node scripts/backfill_quiz_english.js [--dry-run]
-const { getFirestore } = require('../lib/firebase');
+const { init, getFirestore } = require('../lib/firebase');
 const { _english: E } = require('../routes/quiz');
 const bhashini = require('../lib/bhashini');
 
 const DRY = process.argv.includes('--dry-run');
 
 (async () => {
+  await init();                       // start Firebase (uses your gcloud login)
   const db = getFirestore();
   const snap = await db.collection('quizzes').get();
   const all = snap.docs.map(d => ({ ref: d.ref, id: d.id, ...d.data() }));
