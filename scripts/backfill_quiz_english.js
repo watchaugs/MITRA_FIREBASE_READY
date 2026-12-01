@@ -35,9 +35,9 @@ async function processQuiz(db, q, all, report) {
   const lang = E._langCode(q.language);
   const src = all.find(x => x.id === q.translated_from);
   const qDocs = (await q.ref.collection('questions').orderBy('sort_order').get()).docs;
-  let grade = 'red', checks = [];
+  let grade = 'red', checks = [], reason = 'the quiz it was translated from no longer exists';
   const writes = [];
-  if (src && bhashini.isInScript(q.title || '', lang)) {
+  if (src) {   // judged on the questions, not the title (old translations kept the English title)
     const srcCode = E._langCode(src.language);
     const srcDocs = (await src.ref.collection('questions').orderBy('sort_order').get()).docs;
     const refs = await E._englishRefs(db, srcDocs, srcCode, q.translation_group || null, !DRY);
@@ -58,6 +58,10 @@ async function processQuiz(db, q, all, report) {
       writes.push([qDocs[i].ref, { en_ref: { question_text: ref.question_text, options: ref.options || [] }, back_en: back, checks: c }]);
     }
     grade = E._grade(checks);
+    const bad = (k) => checks.filter(c => !c[k]).length;
+    reason = bad('script_ok') ? `${bad('script_ok')} question(s) not in ${lang} script`
+      : bad('numbers_ok') ? `numbers changed in ${bad('numbers_ok')} question(s)`
+      : `back-translation matches the English poorly (${Math.round(100 * checks.reduce((s, c) => s + c.match, 0) / (checks.length || 1))}%)`;
   }
   // Save only after every question worked, so a failure leaves the quiz untouched.
   if (!DRY) {
@@ -66,7 +70,7 @@ async function processQuiz(db, q, all, report) {
     await q.ref.update({ translation_review: { status: 'pending', grade, legacy: true, created_at: new Date() } });
   }
   report.reviews++;
-  if (grade === 'red') report.red.push(`${q.id} — ${q.title_en || q.title} [${lang}]`);
+  if (grade === 'red') report.red.push(`${q.id} — ${q.title_en || q.title} [${lang}]: ${reason}`);
   if (['live', 'published'].includes(q.status)) report.liveUnreviewed.push(`${q.id} — ${q.title_en || q.title} [${lang}] (${grade})`);
 }
 
