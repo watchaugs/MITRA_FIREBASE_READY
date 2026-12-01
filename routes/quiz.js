@@ -105,6 +105,7 @@ const _mark = (k) => `QZX${String.fromCharCode(65 + k)}XZQ`;
 async function _tr(text, src, tgt) {
   const s = String(text || '');
   if (!s.trim()) return s;
+  if (src === tgt) return s;   // same language: nothing to translate (Bhashini answers 500)
   // Nothing but numbers / units / symbols (an option like "206"): keep as is.
   if (!/\p{L}/u.test(s.replace(_KEEP_ALL_RE, ''))) return s;
   const keep = s.match(_KEEP_RE) || [];
@@ -762,7 +763,7 @@ async function _englishTitle(db, quiz, groupId) {
 // English text of each source question (by position): the source itself if
 // English → the English quiz in the group → Bhashini once (kept on the source
 // question as en_ref so later languages reuse it).
-async function _englishRefs(db, qDocs, srcCode, groupId) {
+async function _englishRefs(db, qDocs, srcCode, groupId, save = true) {
   if (srcCode === 'en') return qDocs.map(d => ({ question_text: d.data().question_text || '', options: d.data().options || [], source: 'original' }));
   if (groupId) {
     const sib = await db.collection('quizzes').where('translation_group', '==', groupId).limit(50).get();
@@ -778,7 +779,7 @@ async function _englishRefs(db, qDocs, srcCode, groupId) {
     if (q.en_ref && q.en_ref.question_text) { out.push(q.en_ref); continue; }
     const ref = { question_text: await _tr(q.question_text || '', srcCode, 'en'), options: [], source: 'machine' };
     for (const o of (Array.isArray(q.options) ? q.options : [])) ref.options.push(await _tr(o, srcCode, 'en'));
-    await d.ref.set({ en_ref: ref }, { merge: true });
+    if (save) await d.ref.set({ en_ref: ref }, { merge: true });   // not in a dry run
     out.push(ref);
   }
   return out;
