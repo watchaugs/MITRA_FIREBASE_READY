@@ -2466,6 +2466,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
             oninput="document.getElementById('notif-body-count').textContent=this.value.length+'/240';updateNotifPreview()" style="resize:vertical"></textarea>
           <div style="font-size:10px;color:var(--text3);text-align:right;margin-top:3px"><span id="notif-body-count">0/240</span></div>
         </div>
+        <div id="notif-tr-panel" style="display:none"></div>
         <div class="card" style="margin-top:14px">
           <div class="card-title">🎨 Appearance</div>
           <div class="card-sub">Android shows your accent colour on the app icon + title, and the banner image in the expanded notification. The in-app card (shown when the student has the app open) uses all of these.</div>
@@ -2510,7 +2511,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
         <div style="background:rgba(99,102,241,.06);border:1px solid rgba(99,102,241,.2);border-radius:10px;padding:14px;margin-bottom:14px">
           <div style="font-size:12px;font-weight:700;color:var(--accent);margin-bottom:12px">🎯 Audience Targeting</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-            <div><label class="lbl">Target State</label><select class="sel" id="notif-state" onchange="updateFcmTopicPreview();filterNotifContent()"><option value="">All States</option></select></div>
+            <div><label class="lbl">Target State</label><select class="sel" id="notif-state" onchange="updateFcmTopicPreview();filterNotifContent();notifStateChanged()"><option value="">All States</option></select></div>
             <div><label class="lbl">Class / Grade</label>
            <select class="sel" id="notif-class" onchange="updateFcmTopicPreview();filterNotifContent()">
              <option value="">All Classes</option>
@@ -4050,7 +4051,7 @@ body.theme-deepvoid .tn.on   { background: rgba(224,64,251,.15); border-color: r
   </select>
 </div>
 
-<script src="/js/platform.js?v=2"></script>
+<script src="/js/platform.js?v=3"></script>
 
 <!-- ═══════════════════════════════════════════════════════════════
      ADVERTISEMENTS PAGE — inject inside your .main div
@@ -4061,7 +4062,7 @@ body.theme-deepvoid .tn.on   { background: rgba(224,64,251,.15); border-color: r
   
 <script src="/api-client.js?v=2" defer></script>
 <script src="/ads-compliance.js?v=2"></script>
-<script src="/legal-policies.js?v=2"></script>
+<script src="/legal-policies.js?v=3"></script>
 
 <script src="/js/users.js?v=1"></script>
 

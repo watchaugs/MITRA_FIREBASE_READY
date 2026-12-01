@@ -108,6 +108,16 @@ function targetFields(b) {
   };
 }
 
+// English-first: what the operator wrote in English, and the language it went out in.
+function langFields(b) {
+  const lang = /^[a-z]{2,3}$/.test(String(b.lang || '')) ? String(b.lang) : 'en';
+  return {
+    lang,
+    title_en: String(b.title_en || '').trim().slice(0, 65) || null,
+    body_en:  String(b.body_en  || '').trim().slice(0, 500) || null,
+  };
+}
+
 const toMs = (v) => (v && typeof v.toDate === 'function') ? v.toDate().getTime() : new Date(v || 0).getTime();
 const toIso = (v) => { const t = toMs(v); return t ? new Date(t).toISOString() : null; };
 
@@ -182,7 +192,7 @@ router.post('/send', requirePerm('perm_send_notif'), requireStateMatch('target_s
     const db = getFirestore();
     const now = new Date();
     await db.collection('notifications').doc(id).set({
-      id, ...n, ...targetFields(b),
+      id, ...n, ...targetFields(b), ...langFields(b),
       fcm_message_id: fcmId, status: 'sent',
       sent_by: req.user.id, sent_by_name: req.user.name || null,
       sent_at: now, created_at: now,
@@ -213,7 +223,7 @@ router.post('/schedule', requirePerm('perm_send_notif'), requireStateMatch('targ
       id, title, body,
       topic: topicFor(b.target_state, b.target_class),
       data_payload: dataPayload(b),
-      ...targetFields(b),
+      ...targetFields(b), ...langFields(b),
       scheduled_at: when,
       status: 'pending',
       created_by: req.user.id, sent_by_name: req.user.name || null,
@@ -222,6 +232,41 @@ router.post('/schedule', requirePerm('perm_send_notif'), requireStateMatch('targ
     res.json({ success: true, message: 'Notification scheduled — it is sent the first time the dashboard is opened after this time (or press "Send due now").', id, scheduled_at: when.toISOString() });
   } catch (err) {
     res.status(500).json({ error: 'Schedule failed', detail: err.message });
+  }
+});
+
+// ── POST /translate  — preview a translation (nothing is sent) ──────────────
+// body: { title, body, lang } → the text in that language, plus the same text
+// translated back into English so an English-only operator can check it.
+// With { translated: { title, body } } it only back-translates (an edited version).
+router.post('/translate', requirePerm('perm_send_notif'), async (req, res) => {
+  const b = req.body || {};
+  const lang  = String(b.lang || '').trim().toLowerCase();
+  const title = String(b.title || '').trim().slice(0, 65);
+  const body  = String(b.body  || '').trim().slice(0, 240);
+  if (!title || !body) return res.status(400).json({ error: 'Write the English title and body first' });
+  if (!/^[a-z]{2,3}$/.test(lang) || lang === 'en') return res.status(400).json({ error: 'Pick a State whose language is not English' });
+  const bhashini = require('../lib/bhashini');
+  if (!bhashini.isConfigured()) return res.status(503).json({ error: 'Bhashini is not configured' });
+  const { _tr } = require('./quiz')._english;            // keeps numbers and units unchanged
+  const { numSig, match } = require('../lib/textChecks');
+  try {
+    const given = b.translated && typeof b.translated === 'object' ? b.translated : null;
+    const t = given
+      ? { title: String(given.title || '').trim().slice(0, 200), body: String(given.body || '').trim().slice(0, 1000) }
+      : { title: await _tr(title, 'en', lang), body: await _tr(body, 'en', lang) };
+    const back = { title: await _tr(t.title, lang, 'en'), body: await _tr(t.body, lang, 'en') };
+    res.json({
+      lang, title: t.title, body: t.body, back_title: back.title, back_body: back.body,
+      checks: {
+        script_ok:  bhashini.isInScript(t.title + ' ' + t.body, lang),
+        numbers_ok: numSig(title + ' ' + body) === numSig(t.title + ' ' + t.body),
+        match:      match(title + ' ' + body, back.title + ' ' + back.body),
+      },
+    });
+  } catch (err) {
+    log.warn({ err: err.message, lang }, 'Notification translation failed');
+    res.status(502).json({ error: 'Translation failed — try again in a minute, or send it in English' });
   }
 });
 
@@ -259,7 +304,8 @@ router.get('/history', staffOnly, async (req, res) => {
       ...sentSnap.docs.map(d => ({ id: d.id, ...d.data() })),
       ...schedSnap.docs.filter(d => !sentIds.has(d.id)).map(d => ({ id: d.id, ...d.data() })),
     ].map(n => ({
-      id: n.id, title: n.title, body: n.body, topic: n.topic,
+      id: n.id, title: n.title_en || n.title, body: n.body_en || n.body, topic: n.topic,
+      lang: n.lang || 'en', sent_title: n.title,
       target_state: n.target_state || null, target_class: n.target_class || null,
       deep_link_type: n.deep_link_type || null,
       status: statusMap[n.status] || n.status || 'sent',

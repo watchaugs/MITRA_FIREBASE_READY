@@ -17,6 +17,7 @@ const { getFirestore } = require('../lib/firebase');
 const { scopeState } = require('../lib/stateScope');
 const bhashini = require('../lib/bhashini');
 const { splitForBhashini } = require('../lib/bhashiniText');
+const { numSig, match } = require('../lib/textChecks');
 const log = require('../lib/logger');
 const { DOCS, LANGS, REQUIRES_RECONSENT, MAX_CHARS, hashText, publishPlan } = require('../lib/legalDocs');
 
@@ -71,6 +72,8 @@ router.get('/:doc', requirePerm('perm_view_legal'), async (req, res) => {
       machine: !!d.machine,
       // A translation reviewed against older English must be checked again.
       outdated: lang !== 'en' && !!d.text && !!d.source_hash && d.source_hash !== enHash,
+      // English check (back-translation), only while it belongs to the current text.
+      check: lang !== 'en' && d.check && d.check.text_hash === hashText(d.text || '') ? d.check.view : null,
       updated_at: iso(d.updated_at),
     };
   });
@@ -118,7 +121,7 @@ router.put('/:doc/draft', requirePerm('perm_manage_compliance'), async (req, res
 
 // Translate line by line so headings ("## "), bullets ("- ") and blank lines
 // keep their place; a few lines at a time to keep the request short.
-async function translateText(text, lang) {
+async function translateText(text, lang, from = 'en') {
   const lines = String(text).split('\n');
   const out = new Array(lines.length);
   let i = 0;
@@ -130,7 +133,7 @@ async function translateText(text, lang) {
       const prefix = m[1], body = m[2];
       if (!body.trim()) { out[k] = lines[k]; continue; }
       const parts = [];
-      for (const c of splitForBhashini(body)) parts.push(await bhashini.translate(c, 'en', lang));
+      for (const c of splitForBhashini(body)) parts.push(await bhashini.translate(c, from, lang));
       out[k] = prefix + parts.join(' ');
     }
   }
@@ -159,6 +162,50 @@ router.post('/:doc/translate', requirePerm('perm_manage_compliance'), async (req
   res.json({ success: true, lang, text });
 });
 
+// English check, line by line: the English source line, the same line of the
+// translation translated back into English, and flags an English-only
+// reviewer can act on (wrong script, a number changed, little meaning came back).
+function checkLines(en, text, back, lang) {
+  const E = String(en || '').split('\n'), T = String(text || '').split('\n'), B = String(back || '').split('\n');
+  const aligned = E.length === T.length;             // translateText keeps one line per line
+  const strip = (s) => String(s || '').replace(/^\s*(?:##\s+|-\s+)?/, '');
+  const lines = T.map((t, i) => {
+    if (!t.trim()) return null;
+    const flags = [];
+    if (!bhashini.isInScript(strip(t), lang)) flags.push('script');
+    let m = null;
+    if (aligned) {
+      if (numSig(E[i]) !== numSig(t)) flags.push('numbers');
+      m = match(strip(E[i]), strip(B[i]));
+      if (m < 0.35) flags.push('meaning');
+    }
+    return { n: i + 1, back: B[i] || '', match: m, flags };
+  }).filter(Boolean);
+  return { aligned, lines, flagged: lines.filter((l) => l.flags.length).length, total: lines.length };
+}
+
+// ── POST /:doc/check { lang } — translate this language back into English ───
+router.post('/:doc/check', requirePerm('perm_manage_compliance'), async (req, res) => {
+  if (badDoc(req, res) || nationalOnly(req, res)) return;
+  const lang = String((req.body || {}).lang || '');
+  if (!LANGS.includes(lang) || lang === 'en') return res.status(400).json({ error: 'Pick a language other than English' });
+  if (!bhashini.isConfigured()) return res.status(503).json({ error: 'Bhashini is not configured' });
+  const db = getFirestore();
+  const draft = await readDraft(db, req.params.doc);
+  const d = draft.langs[lang];
+  const text = d && d.text;
+  if (!text || !String(text).trim()) return res.status(400).json({ error: 'This language has no text yet' });
+  const en = (draft.langs.en && draft.langs.en.text) || '';
+  let back;
+  try { back = await translateText(text, 'en', lang); } catch (e) {
+    log.warn({ err: e.message, lang }, 'Policy check failed');
+    return res.status(502).json({ error: `Checking ${lang} failed — try again in a minute` });
+  }
+  const view = { ...checkLines(en, text, back, lang), at: new Date().toISOString(), by: req.user.id };
+  await draft.ref.collection('langs').doc(lang).set({ check: { text_hash: hashText(text), view } }, { merge: true });
+  res.json({ success: true, lang, check: view });
+});
+
 // ── POST /:doc/review { lang, reviewed } ────────────────────────────────────
 router.post('/:doc/review', requirePerm('perm_manage_compliance'), async (req, res) => {
   if (badDoc(req, res) || nationalOnly(req, res)) return;
@@ -169,6 +216,10 @@ router.post('/:doc/review', requirePerm('perm_manage_compliance'), async (req, r
   const draft = await readDraft(db, req.params.doc);
   const d = draft.langs[lang];
   if (!d || !String(d.text || '').trim()) return res.status(400).json({ error: 'This language has no text yet' });
+  // A machine translation can be marked reviewed only after its English check was run.
+  if (reviewed && d.machine && !(d.check && d.check.text_hash === hashText(d.text || ''))) {
+    return res.status(400).json({ error: 'Run 🔍 Check in English first, then mark it reviewed' });
+  }
   const en = draft.langs.en && draft.langs.en.text;
   // Reviewing confirms the translation matches the English as it is NOW.
   await draft.ref.collection('langs').doc(lang).set({

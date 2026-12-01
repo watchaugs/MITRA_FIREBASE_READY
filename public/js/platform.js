@@ -493,6 +493,103 @@ function updateNotifPreview() {
   }
 }
 
+// ── Translated notifications (English-first) ─────────────────────────────────
+// Picking a Target State whose language isn't English offers the notification
+// in that language. The operator checks it through the back-translation into
+// English, can edit it, and chooses how it goes out (both / that language / English).
+const _notifTr = { lang: null, state: '', src: null, res: null, mode: 'both', busy: false };
+function _notifLangFor(state) {
+  if (!state || typeof _AR_STATE_LANG === 'undefined') return null;
+  const name = (typeof _arStateName === 'function' ? _arStateName(state) : state).toLowerCase();
+  const l = _AR_STATE_LANG[name];
+  return l && l !== 'en' ? l : null;
+}
+function _notifLangName(l) { return (typeof langLabel === 'function' && langLabel(l)) || String(l || '').toUpperCase(); }
+function _notifSrc() {
+  return { title: document.getElementById('notif-title')?.value?.trim() || '', body: document.getElementById('notif-body')?.value?.trim() || '' };
+}
+function _notifTrStale() {
+  const s = _notifSrc();
+  return !!(_notifTr.src && (s.title !== _notifTr.src.title || s.body !== _notifTr.src.body));
+}
+function _notifTrReset() {
+  Object.assign(_notifTr, { lang: null, state: '', src: null, res: null, mode: 'both', busy: false });
+  const p = document.getElementById('notif-tr-panel');
+  if (p) { p.style.display = 'none'; p.innerHTML = ''; }
+}
+function notifStateChanged() {
+  const state = document.getElementById('notif-state')?.value || '';
+  const lang = _notifLangFor(state);
+  if (lang !== _notifTr.lang) { _notifTr.src = null; _notifTr.res = null; _notifTr.mode = 'both'; }
+  _notifTr.lang = lang; _notifTr.state = state;
+  if (!window._notifTrWired) {            // mark the translation out of date when the English changes
+    ['notif-title', 'notif-body'].forEach(id => document.getElementById(id)?.addEventListener('input', () => { if (_notifTr.res) _notifTrRender(); }));
+    window._notifTrWired = true;
+  }
+  _notifTrRender();
+  const s = _notifSrc();
+  if (lang && s.title && s.body && !_notifTr.res) notifTranslate();
+}
+function _notifTrRender() {
+  const p = document.getElementById('notif-tr-panel');
+  if (!p) return;
+  if (!_notifTr.lang) { p.style.display = 'none'; p.innerHTML = ''; return; }
+  const L = escHtml(_notifLangName(_notifTr.lang)), r = _notifTr.res, stale = _notifTrStale();
+  const c = (r && r.checks) || {};
+  const ok = (b, t) => `<span style="color:${b ? '#10b981' : '#ef4444'};white-space:nowrap">${b ? '✓' : '✗'} ${t}</span>`;
+  const radio = (v, t) => `<label style="display:flex;gap:6px;align-items:center;font-size:12px;cursor:pointer"><input type="radio" name="notif-tr-mode" value="${v}" ${_notifTr.mode === v ? 'checked' : ''} onchange="_notifTr.mode=this.value"> ${t}</label>`;
+  p.style.display = 'block';
+  p.innerHTML = `<div style="background:rgba(16,185,129,.06);border:1px solid rgba(16,185,129,.3);border-radius:10px;padding:12px;margin:10px 0">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <div style="font-size:12px;font-weight:700;color:#10b981">🌐 ${escHtml(_notifTr.state)} reads ${L}</div>
+      <button class="btn btn-s btn-sm" onclick="notifTranslate()" ${_notifTr.busy ? 'disabled' : ''}>${_notifTr.busy ? '⏳ Translating…' : (r ? '↻ Translate again' : '🌐 Translate to ' + L)}</button>
+    </div>
+    ${!r ? `<div style="font-size:12px;color:var(--text3)">${_notifTr.busy ? 'About 10–20 seconds…' : 'Write the English title and body, then translate. You check it through the English back-translation.'}</div>` : `
+    ${stale ? '<div style="font-size:12px;color:#f59e0b;margin-bottom:6px">⚠️ The English changed after this translation — translate again before sending.</div>' : ''}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div><div class="lbl">${L} — what students read (you can edit)</div>
+        <input class="inp" id="notif-tr-title" value="${escHtml(r.title)}" style="margin-bottom:6px" oninput="_notifTr.res.title=this.value;_notifTr.res.edited=true">
+        <textarea class="inp" id="notif-tr-body" rows="3" style="resize:vertical" oninput="_notifTr.res.body=this.value;_notifTr.res.edited=true">${escHtml(r.body)}</textarea></div>
+      <div><div class="lbl">Back to English — check the meaning</div>
+        <div style="font-size:12px;font-weight:600;margin-bottom:6px">${escHtml(r.back_title)}</div>
+        <div style="font-size:12px;line-height:1.5">${escHtml(r.back_body)}</div>
+        <div style="font-size:11px;margin-top:8px;display:flex;gap:10px;flex-wrap:wrap">${ok(c.script_ok, 'Right script')} ${ok(c.numbers_ok, 'Numbers kept')}
+          <span style="color:${(c.match || 0) >= 0.6 ? '#10b981' : '#f59e0b'}">Meaning match ${Math.round((c.match || 0) * 100)}%</span></div>
+        ${r.edited ? '<button class="btn btn-s btn-sm" style="margin-top:6px" onclick="notifTranslate(true)">↻ Check my edit</button>' : ''}</div>
+    </div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:10px">
+      ${radio('both', `Send both — ${L} first, English below`)}${radio('local', `${L} only`)}${radio('en', 'English only')}
+    </div>`}
+  </div>`;
+}
+async function notifTranslate(checkEdit) {
+  const s = _notifSrc();
+  if (!_notifTr.lang) return;
+  if (!s.title || !s.body) return showToast('Write the English title and body first');
+  _notifTr.busy = true; _notifTrRender();
+  const req = { title: s.title, body: s.body, lang: _notifTr.lang };
+  if (checkEdit && _notifTr.res) req.translated = { title: _notifTr.res.title, body: _notifTr.res.body };
+  const d = await safeFetch('/api/notifications/translate', { method: 'POST', body: JSON.stringify(req) });
+  _notifTr.busy = false;
+  if (d && d.title) { _notifTr.res = d; _notifTr.src = s; }
+  _notifTrRender();
+}
+// What actually goes out, from the English text and the panel's choice (null = stop).
+function _notifOutgoing(title, body) {
+  const t = _notifTr;
+  if (!t.lang || t.mode === 'en') return { title, body, lang: 'en' };
+  const L = _notifLangName(t.lang);
+  if (!t.res) return confirm(`No ${L} translation yet. Send in English only?`) ? { title, body, lang: 'en' } : null;
+  if (_notifTrStale()) { showToast('⚠️ The English changed — press ↻ Translate again first'); return null; }
+  const c = t.res.checks || {};
+  if ((c.script_ok === false || c.numbers_ok === false) && !confirm(`The ${L} text failed a check (script or numbers). Send it anyway?`)) return null;
+  const trTitle = (t.res.title || '').trim(), trBody = (t.res.body || '').trim();
+  if (!trTitle || !trBody) { showToast(`The ${L} title or body is empty`); return null; }
+  return t.mode === 'local'
+    ? { title: trTitle, body: trBody, lang: t.lang }
+    : { title: trTitle, body: trBody + '\n\n' + body, lang: t.lang };
+}
+
 async function sendNotification() {
   const title = document.getElementById('notif-title')?.value?.trim();
   const body  = document.getElementById('notif-body')?.value?.trim();
@@ -502,8 +599,10 @@ async function sendNotification() {
   const scheduledAt = document.getElementById('notif-schedule-time')?.value;
   if (isScheduled && !scheduledAt) { showToast('Please select a scheduled date/time'); return; }
 
+  const out = _notifOutgoing(title, body);
+  if (!out) return;
   const payload = {
-    title, body,
+    title: out.title, body: out.body, lang: out.lang, title_en: title, body_en: body,
     target_state  : document.getElementById('notif-state')?.value || null,
     target_class  : document.getElementById('notif-class')?.value || null,
     target_ar_topic: document.getElementById('notif-topic')?.value || null,
@@ -538,6 +637,7 @@ function clearNotifForm() {
   toggleSchedulePicker(false);
   updateNotifPreview();
   updateFcmTopicPreview();
+  _notifTrReset();
 }
 
 async function loadNotifKpis() {
@@ -593,7 +693,7 @@ async function loadNotifHistory() {
     const ts = n.sent_at ? new Date(n.sent_at).toLocaleString('en-IN') : (n.scheduled_at ? '⏰ '+new Date(n.scheduled_at).toLocaleString('en-IN') : '—');
     const cancelBtn = n.status === 'scheduled' ? `<button class="btn btn-s" style="font-size:10px;padding:3px 8px" onclick="cancelNotif('${jsq(n.id)}')">Cancel</button>` : '';
     return `<tr>
-      <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(n.title)}">${escHtml(n.title)}</td>
+      <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="Sent as: ${escHtml(n.sent_title || n.title)}">${escHtml(n.title)}${n.lang && n.lang !== 'en' ? ` <span class="tag tag-b" style="font-size:9px">${escHtml(String(n.lang).toUpperCase())}</span>` : ''}</td>
       <td>${target}</td>
       <td>${dl}</td>
       <td><span class="${statusBadge}" ${n.error ? `title="${escHtml(n.error)}"` : ''}>${escHtml(n.status)}</span></td>

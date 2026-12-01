@@ -46,7 +46,37 @@
     if (!l.text) return '<span class="tag" style="opacity:.6">Empty → English</span>';
     if (l.outdated) return '<span class="tag" style="background:rgba(245,158,11,.15);color:#fcd34d">English changed</span>';
     if (l.reviewed) return '<span class="tag tag-g">Reviewed</span>';
-    return '<span class="tag" style="background:rgba(99,102,241,.15);color:#a5b4fc">' + (l.machine ? 'Machine — review' : 'Not reviewed') + '</span>';
+    return '<span class="tag" style="background:rgba(99,102,241,.15);color:#a5b4fc">' + (l.machine ? (l.check ? 'Checked — review' : 'Machine — check') : 'Not reviewed') + '</span>';
+  }
+
+  // 🔍 English check: each line of the English next to the translation brought
+  // back into English. Flagged lines (wrong script, a number changed, little
+  // meaning came back) come first; the rest are folded away.
+  function checkPanel(cur, en) {
+    if (!cur.text) return '';
+    const c = cur.check;
+    if (!c) return `<div style="margin-top:10px;font-size:12px;color:var(--text2)">${cur.machine
+      ? 'Machine translation: run <b>🔍 Check in English</b> to read it back in English before marking it reviewed.'
+      : 'Optional: run <b>🔍 Check in English</b> to read this text back in English.'}</div>`;
+    const E = String(en.text || '').split('\n');
+    const FL = { script: 'wrong script', numbers: 'number changed', meaning: 'meaning unclear' };
+    const row = (l) => `<tr style="border-top:1px solid var(--border, #334155);${l.flags.length ? 'background:rgba(245,158,11,.08)' : ''}">
+      <td style="padding:6px;vertical-align:top;color:var(--text2)">${l.n}</td>
+      <td style="padding:6px;vertical-align:top">${c.aligned ? esc(E[l.n - 1] || '') : '—'}</td>
+      <td style="padding:6px;vertical-align:top">${esc(l.back)}</td>
+      <td style="padding:6px;vertical-align:top;white-space:nowrap">${l.flags.length
+        ? l.flags.map((f) => `<span style="color:${f === 'meaning' ? '#fcd34d' : '#fca5a5'}">⚠ ${FL[f]}</span>`).join('<br>')
+        : (l.match == null ? '' : `<span style="color:#6ee7b7">✓ ${Math.round(l.match * 100)}%</span>`)}</td></tr>`;
+    const head = '<tr style="text-align:left;color:var(--text2)"><th style="padding:6px">Line</th><th>English (source)</th><th>Back to English (from the translation)</th><th>Check</th></tr>';
+    const flagged = c.lines.filter((l) => l.flags.length), passed = c.lines.filter((l) => !l.flags.length);
+    return `<div style="margin-top:12px;padding:12px;border:1px solid var(--border, #334155);border-radius:8px">
+      <div style="font-size:13px;margin-bottom:6px"><b>🔍 English check</b> · ${esc(when(c.at))} ·
+        ${c.flagged ? `<span style="color:#fcd34d">${c.flagged} of ${c.total} lines need a look — shown first</span>` : `<span style="color:#6ee7b7">all ${c.total} lines passed</span>`}
+        ${c.aligned ? '' : '<br><span style="color:#fcd34d">The line count differs from the English, so lines are not paired — read the back-translation as a whole.</span>'}</div>
+      <table style="width:100%;font-size:12px;border-collapse:collapse">${head}${flagged.map(row).join('')}</table>
+      ${passed.length ? `<details style="margin-top:6px"><summary style="cursor:pointer;color:var(--text2);font-size:12px">${passed.length} line(s) passed — show</summary>
+        <table style="width:100%;font-size:12px;border-collapse:collapse">${passed.map(row).join('')}</table></details>` : ''}
+    </div>`;
   }
 
   // Same rule as the server (lib/legalDocs.js publishPlan): English always,
@@ -118,11 +148,13 @@
             <button class="btn btn-p" data-act="save">💾 Save draft</button>
             ${S.lang === 'en' ? '' : `
               <button class="btn btn-s" data-act="translate">🌐 Translate from English</button>
+              ${cur.text ? '<button class="btn btn-s" data-act="check">🔍 Check in English</button>' : ''}
               ${cur.text && cur.reviewed && !cur.outdated
                 ? '<button class="btn btn-s" data-act="unreview">↩️ Mark not reviewed</button>'
                 : '<button class="btn btn-s" data-act="review">✅ Mark reviewed</button>'}`}
           </div>
           ${S.lang !== 'en' && cur.outdated ? '<div style="margin-top:8px;font-size:12px;color:#fcd34d">The English text changed after this translation was reviewed. Translate again or check it, then mark it reviewed.</div>' : ''}
+          ${S.lang !== 'en' ? checkPanel(cur, en) : ''}
         </div>
       </div>
 
@@ -211,6 +243,14 @@
         toastOk('⏳ Translating into ' + LANG_NAMES[S.lang] + '… this can take a minute');
         await api(base + '/translate', { method: 'POST', body: JSON.stringify({ lang: S.lang }) });
         S.dirty = false; S.data = await api(base); toastOk('✅ Translated — read it, correct it, then mark it reviewed');
+      });
+    }
+    if (act === 'check') {
+      if (S.dirty) return toastErr('Save your changes first');
+      return run('Checking', async () => {
+        toastOk('⏳ Translating ' + LANG_NAMES[S.lang] + ' back into English… this can take a minute');
+        await api(base + '/check', { method: 'POST', body: JSON.stringify({ lang: S.lang }) });
+        S.data = await api(base); toastOk('✅ Check ready — read the flagged lines, then mark it reviewed');
       });
     }
     if (act === 'review' || act === 'unreview') {
