@@ -13,6 +13,8 @@ const { _english: E } = require('../routes/quiz');
 const bhashini = require('../lib/bhashini');
 
 const DRY = process.argv.includes('--dry-run');
+// --regrade=<id>,<id> : check these translations again (not ones already approved)
+const REGRADE = ((process.argv.find(a => a.startsWith('--regrade=')) || '').split('=')[1] || '').split(',').map(s => s.trim()).filter(Boolean);
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const why = (e) => {
   const r = e && e.response;
@@ -31,7 +33,8 @@ async function processQuiz(db, q, all, report) {
     else report.noEnglish.push(`${q.id} — ${q.title}`);
   }
   // 2. Review data for machine translations made before the review step
-  if (q.machine_translated !== true || q.translation_review) return;
+  const redo = REGRADE.includes(q.id) && (q.translation_review || {}).status !== 'approved';
+  if (q.machine_translated !== true || (q.translation_review && !redo)) return;
   const lang = E._langCode(q.language);
   const src = all.find(x => x.id === q.translated_from);
   const qDocs = (await q.ref.collection('questions').orderBy('sort_order').get()).docs;
