@@ -174,14 +174,13 @@ router.post('/impressions', async (req, res) => {
     if (adId) {
       const { FieldValue } = require('firebase-admin/firestore');
       await db.collection('ad_campaigns').doc(adId).set({ impressions: FieldValue.increment(1), last_impression_at: new Date() }, { merge: true });
-      // Per-impression record so the government report can break ads down by
-      // gender/state (ADG_* tokens). Best-effort; never fail the app.
+      // Per-impression record for State-level reach only. DPDP s.9(3) (F5):
+      // no gender, district or student identifier is stored with a notice view,
+      // even if an old app version still sends them.
       const b = req.body || {};
       await db.collection('ad_impressions').add({
         ad_id: adId,
-        gender: b.gender || null,
         state: b.state || null,
-        district: b.district || null,
         clicked: false,
         created_at: new Date(),
       });
@@ -207,8 +206,6 @@ router.post('/engagement', async (req, res) => {
       completion_pct:  typeof b.completion_pct === 'number' ? b.completion_pct : null,
       media_type:      b.media_type || null,      // 'image' | 'video'
       state:           b.state || null,
-      district:        b.district || null,
-      student_id:      b.student_id || null,
       created_at:      new Date(),
       source:          'student_app',
     });

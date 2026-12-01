@@ -27,7 +27,9 @@ async function consentCounts(db) {
   return { total, granted, withdrawn, pending, purged, parental, verified_parental };
 }
 // Student data requests must be actioned within this many days (privacy policy).
-const REQUEST_DUE_DAYS = 30;
+const REQUEST_DUE_DAYS = 30;          // access / correction requests (Doc A09)
+const ERASURE_DUE_DAYS = 7;           // deletion requests — same figure as the consent notice (F4)
+const dueDaysFor = (r) => (r && r.type === 'deletion' ? ERASURE_DUE_DAYS : REQUEST_DUE_DAYS);
 
 // National-only compliance actions (global settings, all-India exports).
 const NATIONAL_ONLY = (req, res) => {
@@ -644,15 +646,15 @@ router.get('/data-requests', requirePerm('perm_manage_compliance'), async (req, 
     rows.sort((a, b) => toMs(a.requested_at) - toMs(b.requested_at));
     // Due date: the privacy policy promises action within 30 days (the legal
     // ceiling is 90 days, DPDP Rules 2025, Rule 14(3)).
-    const DUE_MS = REQUEST_DUE_DAYS * 24 * 60 * 60 * 1000;
     for (const r of rows) {
+      const DUE_MS = dueDaysFor(r) * 24 * 60 * 60 * 1000;
       const at = toMs(r.requested_at);
       r.due_at = at > 0 ? new Date(at + DUE_MS).toISOString() : null;
       r.overdue = (r.status || 'pending') === 'pending' && at > 0 && Date.now() > at + DUE_MS;
     }
     const pending = rows.filter(r => (r.status || 'pending') === 'pending').length;
     const overdue = rows.filter(r => r.overdue).length;
-    res.json({ requests: rows, total: rows.length, pending, overdue, due_days: REQUEST_DUE_DAYS });
+    res.json({ requests: rows, total: rows.length, pending, overdue, due_days: REQUEST_DUE_DAYS, erasure_due_days: ERASURE_DUE_DAYS });
   } catch (err) {
     log.error({ err: err.message }, 'Failed to load data requests');
     res.status(500).json({ error: 'Failed to load data requests' });

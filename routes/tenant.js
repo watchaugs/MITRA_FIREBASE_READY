@@ -4,7 +4,7 @@ const { v4: uuidv4 } = require('uuid');
 const { authenticate, requirePerm } = require('../middleware/auth');
 const { getFirestore } = require('../lib/firebase');
 const { filterByState, requireStateMatch } = require('../lib/stateScope');
-const { State } = require('country-state-city');
+const { State } = require('../lib/indiaGeo'); // F11: LGD-based, replaces GPL package
 const { cleanBuild } = require('../lib/appBuildFields');
 router.use(authenticate);
 

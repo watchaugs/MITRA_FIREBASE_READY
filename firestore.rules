@@ -279,7 +279,11 @@ service cloud.firestore {
     match /students/{studentId} {
       allow read: if isAuth() && (request.auth.uid == studentId || isAdmin()
         || (isTeacher() && isMyState('state')));
-      allow write: if isAuth() && request.auth.uid == studentId;
+      // F6: a student may set only the two optional profile fields; consent
+      // status is written by the server (verify-parent), never by the app.
+      allow write: if isAuth() && request.auth.uid == studentId
+        && request.resource.data.diff(resource == null ? {} : resource.data)
+             .affectedKeys().hasOnly(['gender', 'mobile_ownership']);
     }
 
     // ── Public compliance config (Grievance Officer / DPO) ───────────────────

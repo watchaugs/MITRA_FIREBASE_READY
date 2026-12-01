@@ -24,7 +24,7 @@ const { requireStateMatch } = require('../lib/stateScope');
 // Student/teacher app tokens pass authenticate(); block them from staff-only routes.
 const { staffOnly } = require('../lib/http');
 const { getFirestore }              = require('../lib/firebase');
-const { State }                     = require('country-state-city');
+const { State }                     = require('../lib/indiaGeo'); // F11: LGD-based, replaces GPL package
 const log = require('../lib/logger');
 const { toName, sameState, unknownStates, UNKNOWN_STATE_MSG } = require('../lib/states');
 const { safeEqual } = require('../lib/safeEqual');

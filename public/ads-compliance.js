@@ -669,6 +669,21 @@ async function exportComplianceXLSX(fmt) {
   } catch (e) { showToast('❌ Export failed: ' + e.message); }
 }
 function exportComplianceCSV() { return exportComplianceXLSX('csv'); }
+// F6: school / officer verification of parents (POST /api/consent/verify-parent)
+function verifyParents() {
+  const ids = (document.getElementById('vpc-ids').value || '').split(/[\s,]+/).filter(Boolean);
+  if (!ids.length) return showToast('Enter at least one student ID');
+  fetch('/api/consent/verify-parent', {
+    method: 'POST', headers: _authH(true),
+    body: JSON.stringify({ student_ids: ids, method: document.getElementById('vpc-method').value,
+                           form_ref: document.getElementById('vpc-ref').value || null }),
+  }).then(r => r.json()).then(d => {
+    if (d.error) return showToast('❌ ' + d.error);
+    showToast('✅ Verified ' + d.verified + (d.skipped && d.skipped.length ? ' · skipped ' + d.skipped.length : ''));
+    document.getElementById('vpc-ids').value = '';
+  }).catch(() => showToast('❌ Verification failed'));
+}
+
 function exportConsentLog() {
   showToast('Generating consent log XLSX…');
   fetch('/api/compliance/consent-log/export', { headers: _authH(false) })

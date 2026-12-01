@@ -1,7 +1,9 @@
 'use strict';
 const router = require('express').Router();
 const { getFirestore } = require('../lib/firebase');
-const { authenticate } = require('../middleware/auth');
+const { authenticate, requirePerm } = require('../middleware/auth');
+const { canAccessState } = require('../lib/stateScope');
+const { audit } = require('../lib/auditLogger');
 const { encryptFields } = require('../lib/fieldCrypto');
 const SENSITIVE_CONSENT_FIELDS = ['guardian_name', 'guardian_email', 'guardian_phone', 'student_name'];
 const { createRateLimiter } = require('../middleware/rateLimiter');
@@ -29,6 +31,10 @@ router.get('/status', consentLimiter, async (req, res) => {
       consents:   Array.isArray(r.consents) ? r.consents : [],
       granted_at: r.granted_at || null,
       revoked_at: r.revoked_at || null,
+      // F6: the app runs in limited mode (no analytics) until a school or
+      // officer has verified the parent (DPDP Rule 10).
+      verified_parental: r.verified_parental === true,
+      vpc_status: r.vpc_status || 'pending_school',
     });
   } catch { res.json({ granted: false }); }
 });
@@ -110,9 +116,17 @@ router.post('/grant', consentLimiter, async (req, res) => {
       // (Firebase token) and the profile says that phone is a parent's or
       // guardian's (not "self"). The second part is still the family's own
       // declaration — a guardian OTP step is the full DPDPA proof.
-      verified_parental: phoneVerified && !!guardian &&
-        String(guardian).trim().toLowerCase() !== 'self',
-      vpc_basis: 'server: firebase phone OTP + profile mobile_belongs_to',
+      // F6 (DPDP Rule 10): OTP + a declared "parent's phone" is a signal, not
+      // verification. verified_parental becomes true only when a school /
+      // officer confirms the parent (POST /verify-parent). A re-grant never
+      // undoes a verification already made.
+      verified_parental: prev.exists && prev.data().vpc_status === 'verified',
+      vpc_status: prev.exists && prev.data().vpc_status === 'verified' ? 'verified' : 'pending_school',
+      vpc_signals: {
+        phone_otp: phoneVerified,
+        guardian_phone_declared: !!guardian && String(guardian).trim().toLowerCase() !== 'self',
+      },
+      vpc_basis: 'pending: school verification against admission register / signed form (Doc E03)',
     };
     try {
       if (process.env.FIELD_ENCRYPTION_KEY) {
@@ -173,6 +187,43 @@ router.get('/ad-consent/:userId', authenticate, async (req, res) => {
     const doc = await db.collection('ad_consent_log').doc(req.params.userId).get();
     res.json(doc.exists ? doc.data() : { granted: false, user_id: req.params.userId });
   } catch { res.json({ granted: false }); }
+});
+
+// POST /verify-parent — a school / Department officer records that the parent
+// was verified (DPDP Rule 10). Body: { student_ids: [...], method, form_ref }.
+// method: 'school_register' | 'signed_form' | 'digilocker'.
+const VPC_METHODS = new Set(['school_register', 'signed_form', 'digilocker']);
+router.post('/verify-parent', authenticate, requirePerm('perm_manage_compliance'), async (req, res) => {
+  const b = req.body || {};
+  const ids = (Array.isArray(b.student_ids) ? b.student_ids : [b.student_id])
+    .map(x => String(x || '').trim()).filter(Boolean).slice(0, 500);
+  const method = String(b.method || '');
+  if (!ids.length) return res.status(400).json({ error: 'student_ids required' });
+  if (!VPC_METHODS.has(method)) return res.status(400).json({ error: 'method must be school_register, signed_form or digilocker' });
+  const db = getFirestore();
+  const done = [], skipped = [];
+  for (const id of ids) {
+    try {
+      const u = await db.collection('app_users').doc(id).get();
+      if (!u.exists) { skipped.push({ id, reason: 'not found' }); continue; }
+      if (!canAccessState(req, u.data().assigned_state)) { skipped.push({ id, reason: 'not your state' }); continue; }
+      const now = new Date();
+      await db.collection('consent_records').doc(id).set({
+        verified_parental: true, vpc_status: 'verified', vpc_method: method,
+        vpc_form_ref: b.form_ref ? String(b.form_ref).slice(0, 80) : null,
+        vpc_verified_by: req.user.id, vpc_verified_at: now,
+      }, { merge: true });
+      // Lets the app's StudentContext treat consent as affirmative.
+      await db.collection('students').doc(id).set({
+        parental_consent_status: 'Granted', data_retention_consent: 'Granted',
+      }, { merge: true });
+      done.push(id);
+    } catch (e) { skipped.push({ id, reason: 'error' }); }
+  }
+  await audit({ userId: req.user.id, action: 'parental_consent_verified', resourceType: 'consent_records',
+                resourceId: done.length === 1 ? done[0] : null, ip: req.ip,
+                details: { method, count: done.length, skipped: skipped.length } });
+  res.json({ verified: done.length, skipped });
 });
 
 module.exports = router;

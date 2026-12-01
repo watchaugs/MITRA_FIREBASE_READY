@@ -240,56 +240,107 @@ function haversineKm(lat1, lng1, lat2, lng2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-// ── GET /check-point?lat=&lng= ────────────────────────────────────────────────
-// Used by the Flutter app to verify a student's school location falls within
-// an authorised geofence before granting access to AR content.
-router.get('/check-point', async (req, res) => {
-  const lat = parseFloat(req.query.lat);
-  const lng = parseFloat(req.query.lng);
-  if (isNaN(lat) || isNaN(lng)) return res.status(400).json({ error: 'lat and lng required' });
+// ── Location helpers (DPDP F1/F2) ────────────────────────────────────────────
+// Coordinates arrive in a POST body (never in a URL, so they never reach
+// request logs), are rounded to 2 decimals (~1 km) and are used in memory only.
+// Nothing here stores or logs a coordinate.
+const roundCoord = (v) => Math.round(Number(v) * 100) / 100;
+function readPoint(req) {
+  const lat = roundCoord(req.body && req.body.lat);
+  const lng = roundCoord(req.body && req.body.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < 6 || lat > 38 || lng < 68 || lng > 98) return null; // outside India's bounding box
+  return { lat, lng };
+}
 
+async function matchGeofences(lat, lng) {
+  const db   = getFirestore();
+  const snap = await db.collection('geofences').where('is_active', '==', true).get();
+  const matches = [];
+  snap.docs.forEach(d => {
+    const geo = d.data();
+    // Boundary can be stored as a parsed object (legacy) or a JSON STRING
+    // (geojson_str — because Firestore forbids GeoJSON's nested arrays).
+    let boundary = geo.geojson || null;
+    if (!boundary && geo.geojson_str) {
+      try { boundary = JSON.parse(geo.geojson_str); } catch (_) { boundary = null; }
+    }
+    if (geo.has_geojson && boundary) {
+      if (pointInPolygon(lat, lng, boundary)) {
+        matches.push({ id: d.id, name: geo.name, state: geo.state, district: geo.district, method: 'boundary' });
+      }
+      return;
+    }
+    // Fallback: circle check for geofences with no polygon attached yet
+    if (!geo.lat || !geo.lng || !geo.radius_km) return;
+    const dist = haversineKm(lat, lng, geo.lat, geo.lng);
+    if (dist <= geo.radius_km) {
+      matches.push({ id: d.id, name: geo.name, state: geo.state, district: geo.district,
+                     radius_km: geo.radius_km, distance_km: parseFloat(dist.toFixed(2)), method: 'radius' });
+    }
+  });
+  return matches;
+}
+
+// Optional district boundaries (Survey of India / LGD-linked GeoJSON with
+// properties { state, district, lgd_code }) at data/india_districts.geojson.
+// If the file is absent, /locate returns district: null and the app shows a
+// district picker fed by /api/locations/districts (LGD list).
+let _IN_DISTRICTS = null;
+function loadIndiaDistricts() {
+  if (_IN_DISTRICTS) return _IN_DISTRICTS;
   try {
-    const db   = getFirestore();
-    const snap = await db.collection('geofences').where('is_active', '==', true).get();
-    const matches = [];
+    const fs = require('fs');
+    const fc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'india_districts.geojson'), 'utf8'));
+    _IN_DISTRICTS = (fc.features || []).filter(f => f.geometry && f.properties && f.properties.district)
+      .map(f => ({ state: f.properties.state, district: f.properties.district, geometry: f.geometry }));
+  } catch (_) { _IN_DISTRICTS = []; }
+  return _IN_DISTRICTS;
+}
 
-    snap.docs.forEach(d => {
-      const geo = d.data();
-      // Boundary can be stored as a parsed object (legacy) or a JSON STRING
-      // (geojson_str — because Firestore forbids GeoJSON's nested arrays).
-      let boundary = geo.geojson || null;
-      if (!boundary && geo.geojson_str) {
-        try { boundary = JSON.parse(geo.geojson_str); } catch (_) { boundary = null; }
-      }
-      if (geo.has_geojson && boundary) {
-        // Preferred: real boundary check
-        if (pointInPolygon(lat, lng, boundary)) {
-          matches.push({
-            id: d.id, name: geo.name, state: geo.state, district: geo.district,
-            method: 'boundary',
-          });
-        }
-        return;
-      }
-      // Fallback: circle check for geofences with no polygon attached yet
-      if (!geo.lat || !geo.lng || !geo.radius_km) return;
-      const dist = haversineKm(lat, lng, geo.lat, geo.lng);
-      if (dist <= geo.radius_km) {
-        matches.push({
-          id:        d.id,
-          name:      geo.name,
-          state:     geo.state,
-          district:  geo.district,
-          radius_km: geo.radius_km,
-          distance_km: parseFloat(dist.toFixed(2)),
-          method: 'radius',
-        });
-      }
-    });
-
-    res.json({ lat, lng, matches, inside_any: matches.length > 0 });
+// POST /check-point { lat, lng } — is this point inside a licensed geofence?
+// Used by the app's territory check. (The old GET form put coordinates in the
+// URL and is removed.)
+router.post('/check-point', async (req, res) => {
+  const p = readPoint(req);
+  if (!p) return res.status(400).json({ error: 'lat and lng required' });
+  try {
+    const matches = await matchGeofences(p.lat, p.lng);
+    res.json({ matches, inside_any: matches.length > 0 });
   } catch (err) {
-    res.status(500).json({ error: 'Point check failed', detail: err.message });
+    log.error({ err: err.message }, 'check-point failed');
+    res.status(500).json({ error: 'Point check failed' });
+  }
+});
+
+// POST /locate { lat, lng } → { state, district } — replaces the app's call to
+// OpenStreetMap Nominatim (F1). Uses only data held on MITRA's own server in
+// India: licensed geofences, the bundled State boundaries and (optionally)
+// district boundaries.
+router.post('/locate', async (req, res) => {
+  const p = readPoint(req);
+  if (!p) return res.status(400).json({ error: 'lat and lng required' });
+  try {
+    const matches = await matchGeofences(p.lat, p.lng);
+    let state = matches.length ? (matches[0].state || null) : null;
+    if (!state) {
+      const seen = new Set();
+      for (const e of Object.values(loadIndiaStates().byKey)) {
+        if (seen.has(e.state)) continue;
+        seen.add(e.state);
+        if (pointInPolygon(p.lat, p.lng, e.geometry)) { state = e.state; break; }
+      }
+    }
+    if (!state) return res.status(404).json({ error: 'Location is not inside India' });
+    let district = (matches.find(m => m.district && sameState(m.state, state)) || {}).district || null;
+    if (!district) {
+      const hit = loadIndiaDistricts().find(d => sameState(d.state, state) && pointInPolygon(p.lat, p.lng, d.geometry));
+      district = hit ? hit.district : null;
+    }
+    res.json({ state: toName(state) || state, district, licensed: matches.length > 0 });
+  } catch (err) {
+    log.error({ err: err.message }, 'locate failed');
+    res.status(500).json({ error: 'Locate failed' });
   }
 });
 

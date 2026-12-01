@@ -1,12 +1,12 @@
 'use strict';
-const { State, City } = require('country-state-city');
+const { State, City } = require('../lib/indiaGeo'); // F11: LGD-based, replaces GPL package
 const router = require('express').Router();
 const { authenticate } = require('../middleware/auth');
 const { toName } = require('../lib/states');
 router.use(authenticate);
 
-// Pulls live from country-state-city package — all 36 states/UTs,
-// all 784 districts, always current. No hardcoding.
+// States from public/mitra-states.js; districts from the Local Government
+// Directory (data/lgd_districts.json) via lib/indiaGeo.js (F11).
 const IN_STATES = State.getStatesOfCountry('IN').map(s => ({
   code: s.isoCode,
   name: s.name,

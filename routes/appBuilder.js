@@ -68,7 +68,7 @@ async function getBuilds(req) {
 }
 
 router.get('/state-config', async (req, res) => {
-  const { State } = require('country-state-city');
+  const { State } = require('../lib/indiaGeo'); // F11: LGD-based, replaces GPL package
   const states    = State.getStatesOfCountry('IN');
   const builds    = await getBuilds(req);
   res.json({
