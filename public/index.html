@@ -1383,6 +1383,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
           <option value="paused">Paused</option>
           <option value="archived">Archived</option>
         </select>
+        <button class="btn btn-s btn-sm" id="qlist-review-chip" onclick="toggleQuizReviewQueue()" title="Machine translations waiting for a decision">🔍 Needs review</button>
         <button class="btn btn-s btn-sm" onclick="loadQuizList()">🔄 Refresh</button>
         <button class="btn btn-g btn-sm" onclick="exportQuizAnalytics()">⬇️ Export</button>
       </div>
@@ -3786,7 +3787,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 <!-- ═══════════════════════════════════════════════════════════════════════════
      QUIZ MANAGER & INDIA LOCATIONS — Full JavaScript
 ═══════════════════════════════════════════════════════════════════════════ -->
-<script src="/js/quizzes.js?v=2"></script>
+<script src="/js/quizzes.js?v=3"></script>
 
 <script src="/js/curriculum.js?v=2"></script>
 
