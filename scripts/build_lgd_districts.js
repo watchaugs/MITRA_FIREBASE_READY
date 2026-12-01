@@ -24,15 +24,17 @@ function parseCsv(text) {
   return rows;
 }
 
-const rows = parseCsv(fs.readFileSync(file, 'utf8'));
-const head = rows[0].map(h => h.trim().toLowerCase());
+const rows = parseCsv(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+// LGD files can start with a title line — use the first row that has the column names.
+const hi = Math.max(0, rows.findIndex(r => r.some(c => /district name/i.test(c))));
+const head = rows[hi].map(h => h.trim().toLowerCase());
 const col = (re) => head.findIndex(h => re.test(h));
 const iState = col(/state name/), iDist = col(/district name/), iCode = col(/district code/);
 if (iState < 0 || iDist < 0) { console.error('Could not find "State Name" / "District Name" columns. Headers:', head); process.exit(1); }
 
 const out = {}; let n = 0, unknown = new Set();
-for (const r of rows.slice(1)) {
-  const st = findState((r[iState] || '').trim());
+for (const r of rows.slice(hi + 1)) {
+  const st = findState((r[iState] || '').trim().replace(/^the\s+/i, ''));
   const name = (r[iDist] || '').trim();
   if (!name) continue;
   if (!st) { unknown.add(r[iState]); continue; }

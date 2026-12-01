@@ -11,17 +11,27 @@ const FIELDS = ['guardian_name', 'guardian_email', 'guardian_phone', 'student_na
   if (!OLD || !NEW || OLD === NEW) throw new Error('Set FIELD_ENCRYPTION_KEY_OLD and a different FIELD_ENCRYPTION_KEY');
   const db = getFirestore();
   const snap = await db.collection('consent_records').get();
-  let n = 0;
+  let n = 0, already = 0, failed = 0;
   for (const doc of snap.docs) {
     const d = doc.data();
     if (!FIELDS.some(f => crypto.isEncrypted(d[f]))) continue;
-    process.env.FIELD_ENCRYPTION_KEY = OLD;
-    const plain = crypto.decryptFields(d, FIELDS);
+    let plain;
+    try {
+      process.env.FIELD_ENCRYPTION_KEY = OLD;
+      plain = crypto.decryptFields(d, FIELDS);
+    } catch (_) {
+      // Not the old key. If the new key opens it, it was written after the
+      // switch (or by an earlier run) — nothing to do. Safe to run twice.
+      try { process.env.FIELD_ENCRYPTION_KEY = NEW; crypto.decryptFields(d, FIELDS); already++; }
+      catch (e) { failed++; console.error('Cannot decrypt record', doc.id); }
+      continue;
+    }
     process.env.FIELD_ENCRYPTION_KEY = NEW;
     const upd = {};
     for (const f of FIELDS) if (plain[f] != null) upd[f] = crypto.encrypt(plain[f]);
     await doc.ref.set(upd, { merge: true });
     n++;
   }
-  console.log('Re-encrypted', n, 'consent records');
+  console.log('Re-encrypted', n, '· already on new key', already, '· failed', failed);
+  process.exit(failed ? 1 : 0); // Firestore keeps the process open otherwise
 })().catch(e => { console.error(e.message); process.exit(1); });
