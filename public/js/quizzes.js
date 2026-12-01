@@ -165,6 +165,24 @@ function switchCurrTab(tabId, btn) {
 // filterHierarchy / resetHierarchyFilters — DEDUPLICATED: canonical versions defined below in curriculum section
 
 // ── Quiz Manager — Stats ──────────────────────────────────────────────────────
+// ── English-first dashboard ─────────────────────────────────────────────────
+// Lists show the English title; the Language column says which language the
+// quiz is in. The title in that language is kept for the app (hover to see it).
+function quizTitle(q) { return (q && (q.title_en || q.title)) || (q && q.id) || ''; }
+function quizTitleCell(q) {
+  const tip = q.title && q.title_en && q.title !== q.title_en ? ` title="Title in the app: ${escHtml(q.title)}"` : '';
+  const mt = q.title_en_source === 'machine' ? ' <span style="font-size:10px;color:var(--text3)">(machine English)</span>' : '';
+  return `<strong${tip}>${escHtml(quizTitle(q))}</strong>${mt}`;
+}
+function quizNeedsReview(q) { return q.machine_translated === true && (q.translation_review || {}).status !== 'approved'; }
+function quizReviewBadge(q) {
+  if (!q.machine_translated) return '';
+  const r = q.translation_review || {};
+  const col = { green: '#10b981', amber: '#f59e0b', red: '#ef4444' }[r.grade] || '#94a3b8';
+  const txt = r.status === 'approved' ? '✓ Reviewed' : r.status === 'rejected' ? '✗ Rejected' : 'Needs review';
+  return ` <span style="font-size:10px;border:1px solid ${col};color:${col};border-radius:8px;padding:1px 6px;white-space:nowrap">${txt}</span>`;
+}
+
 async function loadQuizManagerStats() {
   try {
     const res = await fetch('/api/quiz?limit=1000', { headers: authHeaders() });
@@ -181,7 +199,7 @@ async function loadQuizManagerStats() {
     const sel = document.getElementById('qm-pub-quiz');
     while (sel.options.length > 1) sel.remove(1);
     quizzes.filter(q => ['draft','scheduled','paused'].includes(q.status)).forEach(q => {
-      sel.add(new Option(`${q.title} (${q.status})`, q.id));
+      sel.add(new Option(`${quizTitle(q)} (${q.status})`, q.id));
     });
   } catch(e) { useQuizFallbackStats(); }
 }
@@ -222,7 +240,7 @@ function openReleaseModal(kind, id) {
   if (!item) return showToast('Reload the list and try again');
   _relCtx = { kind, id };
   const r = item.release || { mode: 'now' };
-  document.getElementById('rel-title').textContent = (kind === 'ar' ? '🎮 ' : '🧩 ') + (item.title || item.topic || item.original_name || 'Item');
+  document.getElementById('rel-title').textContent = (kind === 'ar' ? '🎮 ' : '🧩 ') + (item.title_en || item.title || item.topic || item.original_name || 'Item');
   [...document.getElementById('rel-mode').options].forEach(o => { o.disabled = false; });
   document.getElementById('rel-mode').value = r.mode || 'now';
   document.getElementById('rel-at').value = _relLocal(r.at);
@@ -326,7 +344,7 @@ async function loadQuizList() {
         <td style="text-align: center;">
           <input type="checkbox" class="quiz-checkbox" value="${q.id}" style="cursor: pointer;">
         </td>
-        <td><strong>${escHtml(q.title)}</strong></td>
+        <td>${quizTitleCell(q)}${quizReviewBadge(q)}</td>
         <td>${escHtml(q.class_name||'—')}</td>
         <td>${escHtml(q.subject||'—')}</td>
         <td>${escHtml(q.topic||'—')}</td>
@@ -338,7 +356,8 @@ async function loadQuizList() {
         <td>${q.avg_score ? q.avg_score+'%' : '—'}</td>
         <td>
           <div style="display:flex;gap:4px">
-            ${!['live','published'].includes(q.status) ? `<button class="btn btn-g btn-sm" onclick="quickPublishQuiz('${q.id}')">▶ Live</button>` : ''}
+            ${q.machine_translated ? `<button class="btn btn-s btn-sm" onclick="openQuizReview('${q.id}')" title="Compare the English and approve">🔍 Review</button>` : ''}
+            ${!['live','published'].includes(q.status) && !quizNeedsReview(q) ? `<button class="btn btn-g btn-sm" onclick="quickPublishQuiz('${q.id}')">▶ Live</button>` : ''}
             ${['live','published'].includes(q.status) ? `<button class="btn btn-s btn-sm" onclick="quickPauseQuiz('${q.id}')">⏸</button>` : ''}
             <button class="btn btn-s btn-sm" onclick="openReleaseModal('quiz','${q.id}')" title="When students can see it">📅</button>
             <button class="btn btn-s btn-sm" onclick="openQuizTranslate('${q.id}')" title="Translate to other languages">🌐 Translate</button>
@@ -361,6 +380,7 @@ function quizStatusBadge(status) {
   const map = {
     live: '<span class="quiz-status-live">● LIVE</span>',
     published: '<span class="quiz-status-live">● LIVE</span>',
+    submitted: '<span class="quiz-status-scheduled">🔍 IN REVIEW</span>',
     scheduled: '<span class="quiz-status-scheduled">⏱ SCHEDULED</span>',
     draft: '<span class="quiz-status-draft">✏ DRAFT</span>',
     paused: '<span class="quiz-status-paused">⏸ PAUSED</span>',
@@ -373,7 +393,7 @@ async function quickPublishQuiz(id) {
   try {
     const res = await fetch(`/api/quiz/${id}/publish`, { method:'POST', headers: authHeaders() });
     if (res.ok) { showToast('Quiz is now LIVE!'); loadQuizList(); loadQuizManagerStats(); }
-    else showToast('Publish failed — check backend');
+    else { const e = await res.json().catch(() => ({})); showToast(e.error || 'Publish failed — check backend'); }
   } catch(e) { showToast('Publish failed — network error'); }
 }
 
@@ -397,7 +417,7 @@ function openQuizTranslate(id) {
   _qtrId = id;
   const q = (window._quizRows || {})[id] || {};
   const isLangSubj = _isLanguageSubjectName(q.subject);
-  document.getElementById('qtr-sub').textContent = `"${q.title || id}" — pick target languages. Each becomes a reviewable variant (status: submitted).`;
+  document.getElementById('qtr-sub').textContent = `"${quizTitle(q)}" — pick target languages. Each becomes a variant that must be reviewed (🔍) before it can go live.`;
   document.getElementById('qtr-langskip').style.display = isLangSubj ? 'block' : 'none';
   document.getElementById('qtr-force').checked = false;
   const srcCode = langCode(q.language);
@@ -418,17 +438,88 @@ async function runQuizTranslate() {
   const force = document.getElementById('qtr-force')?.checked || false;
   const st = document.getElementById('qtr-status');
   if (!targets.length) { st.textContent = '⚠ Tick at least one language'; return; }
-  st.textContent = '⏳ Translating ' + targets.length + ' language(s)… (this can take a moment)';
-  const d = await safeFetch(`/api/quiz/${encodeURIComponent(_qtrId)}/translate`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ target_langs: targets, force })
-  });
-  if (!d) { st.textContent = '✗ Failed (check Bhashini keys)'; return; }
-  let msg = '✅ ' + (d.created || []).length + ' variant(s) created — each needs review before publish';
-  if ((d.failed || []).length) msg += ' · ✗ ' + d.failed.length + ' failed';
+  // One language per request: each takes about a minute (translate + back-translate).
+  const created = [], failed = [];
+  for (let i = 0; i < targets.length; i++) {
+    st.textContent = `⏳ Translating ${i + 1} of ${targets.length} (${targets[i]})… about a minute each`;
+    const d = await safeFetch(`/api/quiz/${encodeURIComponent(_qtrId)}/translate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_langs: [targets[i]], force })
+    });
+    if (!d) { failed.push({ lang: targets[i] }); continue; }
+    created.push(...(d.created || [])); failed.push(...(d.failed || []));
+  }
+  let msg = '✅ ' + created.length + ' created — open 🔍 Review on each before it can go live';
+  if (failed.length) msg += ' · ✗ ' + failed.length + ' failed (' + failed.map(f => f.lang).join(', ') + ')';
   st.textContent = msg;
   showToast('Quiz: ' + msg);
   setTimeout(() => { closeModal('modal-quiz-translate'); loadQuizList(); loadQuizManagerStats && loadQuizManagerStats(); }, 1500);
+}
+
+// ── 🔍 Review a machine translation (English-only reviewers) ─────────────────
+// For each question: the original English, the text in the quiz's language,
+// and Bhashini's translation of it back into English. If the back-translation
+// says the same thing as the English, approve.
+let _qrvId = null;
+function _ensureQuizReviewModal() {
+  if (document.getElementById('modal-quiz-review')) return;
+  const el = document.createElement('div');
+  el.className = 'modal-bg'; el.id = 'modal-quiz-review';
+  el.innerHTML = `<div class="modal" style="max-width:1000px;max-height:90vh;overflow:auto">
+    <button class="modal-close" onclick="closeModal('modal-quiz-review')">✕</button>
+    <div class="modal-title">🔍 Review translation</div>
+    <div class="modal-sub" id="qrv-sub"></div>
+    <div id="qrv-body" style="font-size:12px"></div>
+    <textarea id="qrv-note" rows="2" style="width:100%;margin-top:10px" placeholder="Note (needed to reject: say what is wrong)"></textarea>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:10px">
+      <button class="btn btn-s" onclick="closeModal('modal-quiz-review')">Close</button>
+      <button class="btn btn-s" style="color:#ef4444" onclick="submitQuizReview('reject')">✗ Reject</button>
+      <button class="btn btn-p" id="qrv-approve" onclick="submitQuizReview('approve')">✓ Approve</button>
+    </div></div>`;
+  document.body.appendChild(el);
+}
+async function openQuizReview(id) {
+  _ensureQuizReviewModal();
+  _qrvId = id;
+  const q = (window._quizRows || {})[id] || {};
+  const r = q.translation_review || {};
+  const gradeTxt = { green: '🟢 Checks passed', amber: '🟠 Look closely', red: '🔴 Do not approve' }[r.grade] || '⚪ Not checked';
+  document.getElementById('qrv-sub').innerHTML = `<strong>${escHtml(quizTitle(q))}</strong> · ${escHtml(langLabel(q.language) || '')} · ${gradeTxt}`
+    + (r.status ? ` · ${escHtml(r.status)}${r.note ? ' — ' + escHtml(r.note) : ''}` : '');
+  document.getElementById('qrv-note').value = '';
+  document.getElementById('qrv-approve').disabled = r.grade === 'red';
+  const body = document.getElementById('qrv-body');
+  body.innerHTML = 'Loading…';
+  openModal('modal-quiz-review');
+  let qs = [];
+  try { const res = await fetch(`/api/quiz/${encodeURIComponent(id)}/questions`, { headers: authHeaders() }); qs = res.ok ? await res.json() : []; } catch (_) {}
+  if (!qs.length) { body.innerHTML = 'No questions found.'; return; }
+  if (!qs.some(x => x.back_en)) { body.innerHTML = 'No review data yet for this quiz — run the backfill (scripts/backfill_quiz_english.js) or translate it again.'; return; }
+  const ok = (b) => b ? '<span style="color:#10b981">✓</span>' : '<span style="color:#ef4444">✗</span>';
+  const opts = (arr, ci) => (arr || []).map((o, k) => `<div>${k === ci ? '✅' : '▫️'} ${escHtml(o || '(picture)')}</div>`).join('');
+  body.innerHTML = qs.map((x, i) => {
+    const c = x.checks || {}, ci = x.correct_answer_index ?? 0;
+    return `<div style="border:1px solid var(--border);border-radius:8px;padding:10px;margin:8px 0">
+      <div style="display:flex;justify-content:space-between;margin-bottom:6px"><strong>Question ${i + 1}</strong>
+        <span>Right script ${ok(c.script_ok)} · Numbers kept ${ok(c.numbers_ok)} · Meaning match ${Math.round((c.match || 0) * 100)}%</span></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+        <div><div style="color:var(--text3);font-size:11px">ORIGINAL ENGLISH</div><div style="font-weight:600">${escHtml((x.en_ref || {}).question_text || '—')}</div>${opts((x.en_ref || {}).options, ci)}</div>
+        <div><div style="color:var(--text3);font-size:11px">BACK TO ENGLISH (from the translation)</div><div style="font-weight:600">${escHtml((x.back_en || {}).question_text || '—')}</div>${opts((x.back_en || {}).options, ci)}</div>
+        <div style="opacity:.75"><div style="color:var(--text3);font-size:11px">IN ${escHtml((langLabel(q.language) || '').toUpperCase())} (what students see)</div><div style="font-weight:600">${escHtml(x.question_text || '')}</div>${opts(x.options, ci)}</div>
+      </div></div>`;
+  }).join('');
+}
+async function submitQuizReview(decision) {
+  if (!_qrvId) return;
+  const note = document.getElementById('qrv-note').value.trim();
+  if (decision === 'reject' && !note) return showToast('Add a note saying what is wrong');
+  const d = await safeFetch(`/api/quiz/${encodeURIComponent(_qrvId)}/review`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision, note })
+  });
+  if (!d) return;
+  showToast(decision === 'approve' ? '✅ Approved — it can now go live' : '✗ Rejected — moved to draft');
+  closeModal('modal-quiz-review');
+  loadQuizList();
 }
 
 async function publishQuizNow() {
@@ -872,7 +963,7 @@ function renderQuizLinkList(quizzes) {
     <label class="checklist-item" style="cursor:pointer${isLinked ? ';opacity:.55' : ''}">
       <input type="checkbox" value="${q.id}" ${isLinked ? 'checked disabled title="Already linked"' : ''} style="accent-color:var(--accent);width:14px;height:14px">
       <div>
-        <div style="font-weight:500;font-size:13px">${tk && _currTopicKey(q.topic) === tk ? '★ ' : ''}${escHtml(q.title)}${isLinked ? ' · linked' : ''}</div>
+        <div style="font-weight:500;font-size:13px">${tk && _currTopicKey(q.topic) === tk ? '★ ' : ''}${escHtml(quizTitle(q))}${isLinked ? ' · linked' : ''}</div>
         <div style="font-size:11px;color:var(--text2)">${[q.class_name, q.subject, q.topic, langTxt].filter(Boolean).map(escHtml).join(' · ')} · ${q.question_count||0} Qs · ${quizStatusBadge(q.status)}</div>
       </div>
     </label>`;
@@ -1011,7 +1102,7 @@ function renderQuizTopTable(quizzes) {
   if (!quizzes.length) { tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text2);padding:16px">No data</td></tr>'; return; }
   tbody.innerHTML = quizzes.map(q => `
     <tr>
-      <td><strong>${escHtml(q.title)}</strong></td>
+      <td><strong>${escHtml(quizTitle(q))}</strong></td>
       <td>${escHtml(q.class_name||'—')}</td><td>${escHtml(q.subject||'—')}</td>
       <td>${escHtml(q.topic||'—')}</td><td>${escHtml(langLabel(q.language)||'—')}</td>
       <td>${quizStatusBadge(q.status)}</td>

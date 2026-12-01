@@ -532,6 +532,19 @@ function _fetchAllQuizzes(fresh) {
   _quizAllCache = { at: Date.now(), p };
   return p;
 }
+// Linked-quiz chips saved earlier may carry a title in another language:
+// show each chip's English title once the quiz list has loaded.
+let _enChipTimer = null;
+function _currEnglishChipsSoon() {
+  clearTimeout(_enChipTimer);
+  _enChipTimer = setTimeout(async () => {
+    const byId = Object.fromEntries((await _fetchAllQuizzes()).map(q => [q.id, q]));
+    document.querySelectorAll('.quiz-link-chip[data-quiz-id]').forEach(ch => {
+      const q = byId[ch.dataset.quizId], t = q && (q.title_en || q.title);
+      if (t && ch.firstChild && ch.firstChild.nodeType === 3) ch.firstChild.nodeValue = `🧩 ${t} `;
+    });
+  }, 300);
+}
 // Quizzes for a topic row: same Class, allowed in this State, not archived.
 // A quiz and its translations are ONE entry (the original), carrying all their
 // languages (_langs) and ids (_ids): linking it links every language, and the
@@ -548,13 +561,14 @@ function _quizzesForTopic(all, ctx) {
     sets.get(g).push(q);
   });
   return [...sets.values()].map(list => {
-    const main = list.find(q => !q.translated_from) || list.find(q => langCode(q.language) === 'en') || list[0];
+    // Show the English quiz of the group (dashboard is English-first).
+    const main = list.find(q => langCode(q.language) === 'en') || list.find(q => !q.translated_from) || list[0];
     return { ...main,
       _langs: [...new Set(list.map(q => langCode(q.language)).filter(Boolean))],
       _ids: list.map(q => q.id) };
   }).sort((a, b) => (_currTopicKey(b.topic) === tk) - (_currTopicKey(a.topic) === tk)
     || (_currTopicKey(b.subject) === sk) - (_currTopicKey(a.subject) === sk)
-    || String(a.title || '').localeCompare(String(b.title || '')));
+    || String(a.title_en || a.title || '').localeCompare(String(b.title_en || b.title || '')));
 }
 async function populateQuizDropdown(selId, className, subject, topic, stateCode) {
   const sel = document.getElementById(selId);
@@ -574,7 +588,7 @@ async function populateQuizDropdown(selId, className, subject, topic, stateCode)
         quizzes.map(q => {
           const n = (q._langs || []).length;
           const lang = n > 1 ? ` · ${n} languages` : (n ? ' · ' + langLabel(q._langs[0]) : '');
-          return `<option value="${q.id}" data-title="${escHtml(q.title)}" data-ids="${escHtml((q._ids || [q.id]).join(','))}">${tk && _currTopicKey(q.topic) === tk ? '★ ' : ''}${escHtml(q.title)} (${q.question_count||0} Qs${lang})</option>`;
+          return `<option value="${q.id}" data-title="${escHtml(q.title_en || q.title)}" data-ids="${escHtml((q._ids || [q.id]).join(','))}">${tk && _currTopicKey(q.topic) === tk ? '★ ' : ''}${escHtml(q.title_en || q.title)} (${q.question_count||0} Qs${lang})</option>`;
         }).join('');
     }
   } catch(e) {
@@ -770,8 +784,9 @@ async function loadCurriculumFromServer(force) {
             if (!qrow) { qrow = document.createElement('div'); qrow.className = 'linked-quizzes-row'; qrow.style.cssText = 'padding:4px 8px 4px 28px;display:flex;flex-wrap:wrap;gap:4px'; document.getElementById(nodeId).appendChild(qrow); }
             const chip = document.createElement('span');
             chip.className = 'quiz-link-chip'; chip.dataset.quizId = q.id;
-            chip.innerHTML = `🧩 ${escHtml(q.title || q.id)} <span style="opacity:.5;cursor:pointer;margin-left:4px" onclick="this.parentElement.remove();updateQuizBadge('${nodeId}')">✕</span>`;
+            chip.innerHTML = `🧩 ${escHtml(q.title_en || q.title || q.id)} <span style="opacity:.5;cursor:pointer;margin-left:4px" onclick="this.parentElement.remove();updateQuizBadge('${nodeId}')">✕</span>`;
             qrow.appendChild(chip);
+            _currEnglishChipsSoon();
           });
           const ab = document.getElementById('ar-badge-' + nodeId);
           if (ab && (t.ar_assets || []).length) { ab.style.display = ''; ab.textContent = `🎮 ${t.ar_assets.length}`; }

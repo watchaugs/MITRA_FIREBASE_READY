@@ -16,6 +16,9 @@ const { isAppCaller, isReleased, cleanRelease, mergeStateRelease } = require('..
 const { stateScope, studentState, allowedQuizzes } = require('../lib/contentScope');
 const { stripFields } = require('../lib/writeGuard');
 const LIVE_STATUSES = new Set(['live', 'published']);
+// Machine translations go live only after a reviewer approves them.
+const _needsReview = (q) => !!q && q.machine_translated === true && (q.translation_review || {}).status !== 'approved';
+const NEEDS_REVIEW = { error: 'This translation has not been reviewed yet. Open 🔍 Review, compare the English, and approve it before it goes live.' };
 const log = require('../lib/logger');
 const bhashini = require('../lib/bhashini');
 const multer = require('multer');
@@ -298,6 +301,11 @@ router.get('/:id/questions', async (req, res) => {
     }
     const snap = await db.collection('quizzes').doc(req.params.id)
                          .collection('questions').orderBy('sort_order').get();
+    // Review data (English reference, back-translation, checks) is for the
+    // dashboard only — the app gets the questions without it.
+    if (isAppCaller(req)) {
+      return res.json(snap.docs.map(d => { const { en_ref, back_en, checks, ...q } = d.data(); return { id: d.id, ...q }; }));
+    }
     return res.json(snap.docs.map(d => ({ id: d.id, ...d.data() })));
   } catch (err) {
     log.error({ err: err.message }, 'Failed to load quiz questions');
@@ -322,6 +330,8 @@ router.post('/', requirePerm('perm_edit_curriculum'), async (req, res) => {
     if (!tgt) return res.status(403).json(OUT_OF_STATE(req));
     fields.target_states = tgt;
     if (fields.language) fields.language = _langCode(fields.language); // "English" → "en"
+    // English title for the dashboard (the app shows `title`).
+    if (fields.title && !fields.title_en) Object.assign(fields, await _englishTitle(db, fields, null));
     const status = go_live_immediately === true ? 'live' : 'draft';
     if (release) fields.release = cleanRelease(release);
     const badStates = unknownStates(parseTargetStates(fields.target_states));
@@ -366,7 +376,23 @@ router.put('/:id', requirePerm('perm_edit_curriculum'), async (req, res) => {
     if (safe.language) safe.language = _langCode(safe.language);
     const badEdit = unknownStates(safe.target_states || []);
     if (badEdit.length) return res.status(400).json({ error: UNKNOWN_STATE_MSG(badEdit) });
+    if (safe.title_en) safe.title_en_source = 'manual';
     await db.collection('quizzes').doc(req.params.id).update({ ...safe, updated_at: new Date() });
+    // An English quiz renamed → its translations show the new English title.
+    if (safe.title) {
+      const cur = (await db.collection('quizzes').doc(req.params.id).get()).data() || {};
+      if (_langCode(cur.language) === 'en') {
+        await db.collection('quizzes').doc(req.params.id).update({ title_en: safe.title, title_en_source: 'original' });
+        if (cur.translation_group) {
+          const sib = await db.collection('quizzes').where('translation_group', '==', cur.translation_group).limit(50).get();
+          const b = db.batch();
+          sib.docs.forEach(d => {
+            if (d.id !== req.params.id && d.data().title_en_source !== 'manual') b.update(d.ref, { title_en: safe.title, title_en_source: 'group' });
+          });
+          await b.commit();
+        }
+      }
+    }
     res.json({ id: req.params.id, ...safe });
   } catch { res.status(500).json({ error: 'Failed to update quiz' }); }
 });
@@ -504,6 +530,8 @@ router.post('/attempts', async (req, res) => {
 router.post('/:id/publish', requirePerm('perm_edit_curriculum'), async (req, res) => {
   try {
     const db = getFirestore();
+    const cur = await db.collection('quizzes').doc(req.params.id).get();
+    if (cur.exists && _needsReview(cur.data())) return res.status(409).json(NEEDS_REVIEW);
     await db.collection('quizzes').doc(req.params.id).update({
       status: 'published',
       published_at: new Date(),
@@ -541,6 +569,8 @@ router.post('/:id/schedule', requirePerm('perm_edit_curriculum'), async (req, re
     // students start seeing it from that moment (checked on every app read).
     const release = cleanRelease({ mode: 'date', at: scheduled_at });
     const db = getFirestore();
+    const cur = await db.collection('quizzes').doc(req.params.id).get();
+    if (cur.exists && _needsReview(cur.data())) return res.status(409).json(NEEDS_REVIEW);
     await db.collection('quizzes').doc(req.params.id).update({
       status: 'live', release,
       scheduled_at: new Date(scheduled_at),
@@ -684,8 +714,10 @@ router.post('/bulk-upload-grouped', requirePerm('perm_edit_curriculum'), caught(
     // Stage 4: a row with a state that is not in the list is skipped, not saved.
     if (unknownStates(targetStates).length) { skipped.push({ reason: UNKNOWN_STATE_MSG(targetStates), topic: g.topic }); continue; }
     if (!canTouchTargets(req, targetStates)) { skipped.push({ reason: OUT_OF_STATE(req).error, topic: g.topic }); continue; }
+    const gTitle = `${g.subject} — ${g.topic} (${g.class_name})`;
+    const gEn = await _englishTitle(db, { title: gTitle, language: g.source_language }, null);
     await db.collection('quizzes').doc(id).set({
-      title: `${g.subject} — ${g.topic} (${g.class_name})`,
+      title: gTitle, ...gEn,
       class_name: g.class_name, subject: g.subject, topic: g.topic,
       topic_key: normTopic(g.topic),
       language: g.source_language,
@@ -704,13 +736,92 @@ router.post('/bulk-upload-grouped', requirePerm('perm_edit_curriculum'), caught(
   res.json({ success: true, created_quizzes: created.length, created_questions: created.reduce((s,c)=>s+c.questions,0), quizzes: created, skipped });
 }));
 
+// ── English-first dashboard ──────────────────────────────────────────────────
+// Every quiz keeps `title` (in its own language, shown by the app) and
+// `title_en` (shown on the dashboard). Machine translations also store, per
+// question, the English reference, a back-translation into English and three
+// checks, so an English-only reviewer can approve them.
+
+// English title: the quiz itself if English → the English quiz in the same
+// translation group → Bhashini (once, marked 'machine').
+async function _englishTitle(db, quiz, groupId) {
+  if (_langCode(quiz.language || 'en') === 'en' && quiz.title) return { title_en: quiz.title, title_en_source: 'original' };
+  if (groupId) {
+    const sib = await db.collection('quizzes').where('translation_group', '==', groupId).limit(50).get();
+    const en = sib.docs.map(d => d.data()).find(d => _langCode(d.language) === 'en' && d.title);
+    if (en) return { title_en: en.title, title_en_source: 'group' };
+  }
+  if (quiz.title_en) return { title_en: quiz.title_en, title_en_source: quiz.title_en_source || 'stored' };
+  try {
+    const t = await _tr(quiz.title || '', _langCode(quiz.language), 'en');
+    if (t && bhashini.isInScript(t, 'en')) return { title_en: t, title_en_source: 'machine' };
+  } catch (_) { /* Bhashini down → shown with the original title */ }
+  return {};
+}
+
+// English text of each source question (by position): the source itself if
+// English → the English quiz in the group → Bhashini once (kept on the source
+// question as en_ref so later languages reuse it).
+async function _englishRefs(db, qDocs, srcCode, groupId) {
+  if (srcCode === 'en') return qDocs.map(d => ({ question_text: d.data().question_text || '', options: d.data().options || [], source: 'original' }));
+  if (groupId) {
+    const sib = await db.collection('quizzes').where('translation_group', '==', groupId).limit(50).get();
+    const enDoc = sib.docs.find(d => _langCode(d.data().language) === 'en');
+    if (enDoc) {
+      const qs = await enDoc.ref.collection('questions').orderBy('sort_order').get();
+      if (qs.size === qDocs.length) return qs.docs.map(d => ({ question_text: d.data().question_text || '', options: d.data().options || [], source: 'group' }));
+    }
+  }
+  const out = [];
+  for (const d of qDocs) {
+    const q = d.data();
+    if (q.en_ref && q.en_ref.question_text) { out.push(q.en_ref); continue; }
+    const ref = { question_text: await _tr(q.question_text || '', srcCode, 'en'), options: [], source: 'machine' };
+    for (const o of (Array.isArray(q.options) ? q.options : [])) ref.options.push(await _tr(o, srcCode, 'en'));
+    await d.ref.set({ en_ref: ref }, { merge: true });
+    out.push(ref);
+  }
+  return out;
+}
+
+// How much of the English reference comes back in the back-translation (0–1).
+const _enWords = (t) => new Set(String(t || '').toLowerCase().match(/[a-z]{3,}/g) || []);
+function _match(refText, backText) {
+  const A = _enWords(refText), B = _enWords(backText);
+  if (!A.size) return 1;
+  let hit = 0; A.forEach(w => { if (B.has(w)) hit++; });
+  return Math.round((hit / A.size) * 100) / 100;
+}
+function _checkQuestion(src, tr, back, ref, tgt) {
+  const trText = [tr.question_text, ...tr.options].join(' ');
+  return {
+    script_ok: bhashini.isInScript(trText, tgt),
+    numbers_ok: _numSig([src.question_text, ...(src.options || [])].join(' ')) === _numSig(trText),
+    match: _match([ref.question_text, ...ref.options].join(' '), [back.question_text, ...back.options].join(' ')),
+  };
+}
+// green = all checks pass and the meaning comes back; amber = look closely; red = do not approve.
+function _grade(checks) {
+  if (!checks.length) return 'amber';
+  if (checks.some(c => !c.script_ok || !c.numbers_ok)) return 'red';
+  const avg = checks.reduce((s, c) => s + c.match, 0) / checks.length;
+  return avg >= 0.6 ? 'green' : avg >= 0.35 ? 'amber' : 'red';
+}
+// Translate one question into tgt, back-translate it to English, check it.
+async function _translateQuestion(q, ref, srcCode, tgt) {
+  const tr = { question_text: await _tr(q.question_text || '', srcCode, tgt), options: [] };
+  for (const o of (Array.isArray(q.options) ? q.options : [])) tr.options.push(await _tr(o, srcCode, tgt));
+  tr.explanation = await _tr(q.explanation || '', srcCode, tgt);
+  const back = { question_text: await _tr(tr.question_text, tgt, 'en'), options: [] };
+  for (const o of tr.options) back.options.push(await _tr(o, tgt, 'en'));
+  return { tr, back, checks: _checkQuestion(q, tr, back, ref, tgt) };
+}
+
 // ── POST /:id/translate — NMT a quiz into target languages ────────────────────
-// body: { target_langs: ['gu','ta',...], source_lang?: 'en', force?: bool }
-// - Skips if the quiz's SUBJECT is a language lesson, UNLESS force=true.
-// - Each target → a NEW quiz doc, status 'submitted' (needs per-language review),
-//   sharing translation_group, same class/subject/topic, tagged language.
-// - Translates question_text/options/explanation; keeps correct_answer_index,
-//   numbers, formulae, {placeholders} verbatim.
+// body: { target_langs: ['gu'], source_lang?: 'en', force?: bool }
+// The dashboard sends ONE language per request (each takes about a minute).
+// Each target → a NEW quiz, status 'submitted', translation_review 'pending':
+// it cannot go live until a reviewer approves it (POST /:id/review).
 router.post('/:id/translate', requirePerm('perm_edit_curriculum'), caught(async (req, res) => {
   if (!bhashini.isConfigured()) return res.status(503).json({ error: 'Bhashini not configured' });
   const db = getFirestore();
@@ -724,28 +835,50 @@ router.post('/:id/translate', requirePerm('perm_edit_curriculum'), caught(async 
     return res.status(409).json({ error: 'Language-subject quiz is not auto-translated', subject: quiz.subject, hint: 'send force:true to override' });
   }
 
-  const srcCode = (req.body.source_lang || LANG_NAME_TO_CODE[String(quiz.language || '').toLowerCase()] || 'en').toLowerCase();
+  // Quizzes store a code ("or"); older ones a name ("Odia"). The old lookup
+  // knew only names, so every non-English quiz went to Bhashini as "English"
+  // and came back untranslated.
+  const srcCode = _langCode(req.body.source_lang || quiz.language || 'en');
+  if (!bhashini.isInScript(quiz.title || '', srcCode)) {
+    return res.status(409).json({ error: `This quiz's text is not in its own language (${srcCode}). Correct the quiz's Language first, then translate.` });
+  }
   const { languagesForStates } = require('../lib/stateLang');
   let targets = (Array.isArray(req.body.target_langs) ? req.body.target_langs : [])
-    .map(l => String(l).toLowerCase());
+    .map(l => _langCode(l));
   if (!targets.length) targets = languagesForStates(quiz.target_states || []); // auto from states
-  targets = targets.filter(l => l && l !== srcCode);
+  targets = [...new Set(targets)].filter(l => l && l !== srcCode);
   if (!targets.length) return res.status(400).json({ error: 'No target languages (no states set and none given)' });
 
-  // Load source questions once.
   const qSnap = await srcRef.collection('questions').orderBy('sort_order').get();
-  const srcQuestions = qSnap.docs.map(d => d.data());
+  const qDocs = qSnap.docs;
+  const srcQuestions = qDocs.map(d => d.data());
   const groupId = quiz.translation_group || req.params.id;
   if (!quiz.translation_group) await srcRef.update({ translation_group: groupId });
+
+  // English title + English text of every question (for the reviewer).
+  const en = await _englishTitle(db, quiz, groupId);
+  if (en.title_en && quiz.title_en !== en.title_en) await srcRef.update(en);
+  const enRefs = await _englishRefs(db, qDocs, srcCode, groupId);
 
   const created = [], failed = [];
   for (const tgt of targets) {
     try {
-      const newId = uuidv4();
-      // Translate quiz-level title.
+      // Translate everything first; nothing is saved for a language that
+      // does not come back in its own script.
       const title = await _tr(quiz.title || '', srcCode, tgt);
+      const done = [];
+      for (let i = 0; i < srcQuestions.length; i++) {
+        done.push(await _translateQuestion(srcQuestions[i], enRefs[i] || { question_text: '', options: [] }, srcCode, tgt));
+      }
+      if (!bhashini.isInScript(title, tgt) || done.some(x => !x.checks.script_ok)) {
+        throw new Error(`Bhashini did not return ${tgt} text — nothing saved for this language`);
+      }
+      const grade = _grade(done.map(x => x.checks));
+      const newId = uuidv4();
       await db.collection('quizzes').doc(newId).set({
         title,
+        title_en: en.title_en || null,
+        title_en_source: en.title_en_source || null,
         class_name: quiz.class_name || null,
         subject:    quiz.subject || null,
         topic:      quiz.topic || null,
@@ -755,39 +888,58 @@ router.post('/:id/translate', requirePerm('perm_edit_curriculum'), caught(async 
         translated_from: req.params.id,
         machine_translated: true,
         status: 'submitted',            // per-language review gate
+        translation_review: { status: 'pending', grade, created_at: new Date() },
         created_by: req.user.id,
         created_at: new Date(),
         question_count: srcQuestions.length,
       });
-      // Translate each question (answer key index untouched).
       const batch = db.batch();
       for (let i = 0; i < srcQuestions.length; i++) {
-        const q = srcQuestions[i];
-        const options = Array.isArray(q.options) ? q.options : [];
-        const trOptions = [];
-        for (const opt of options) trOptions.push(await _tr(opt, srcCode, tgt));
-        const ref = db.collection('quizzes').doc(newId).collection('questions').doc();
-        batch.set(ref, {
-          question_text: await _tr(q.question_text || '', srcCode, tgt),
-          options: trOptions,
+        const q = srcQuestions[i], x = done[i], ref = enRefs[i] || { question_text: '', options: [] };
+        batch.set(db.collection('quizzes').doc(newId).collection('questions').doc(), {
+          question_text: x.tr.question_text,
+          options: x.tr.options,
           correct_answer_index: q.correct_answer_index ?? 0,   // NEVER translated
-          explanation: await _tr(q.explanation || '', srcCode, tgt),
+          explanation: x.tr.explanation,
           sort_order: q.sort_order ?? i,
           // Round type and pictures carry over unchanged.
           ...(ROUND_TYPES.has(q.type) ? { type: q.type } : {}),
           ...(Array.isArray(q.option_images) ? { option_images: q.option_images } : {}),
           ...(q.question_image ? { question_image: q.question_image } : {}),
+          // For the English-only reviewer (not sent to the app).
+          en_ref: { question_text: ref.question_text, options: ref.options },
+          back_en: x.back,
+          checks: x.checks,
           created_at: new Date(),
         });
       }
       await batch.commit();
-      created.push({ lang: tgt, quiz_id: newId });
+      created.push({ lang: tgt, quiz_id: newId, grade });
     } catch (e) {
       failed.push({ lang: tgt, error: e.message });
     }
   }
   if (created.length) await _dropManifests(db);
-  res.json({ message: 'Translation complete — review each language before publish', group: groupId, created, failed });
+  res.json({ message: 'Translation complete — review each language before it can go live', group: groupId, created, failed });
+}));
+
+// ── POST /:id/review — approve or reject a machine translation ───────────────
+// body: { decision: 'approve' | 'reject', note? }. Approval lets it go live.
+router.post('/:id/review', requirePerm('perm_edit_curriculum'), caught(async (req, res) => {
+  const decision = String((req.body || {}).decision || '');
+  if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: 'decision must be approve or reject' });
+  const note = String((req.body || {}).note || '').trim().slice(0, 500);
+  if (decision === 'reject' && !note) return res.status(400).json({ error: 'Add a note saying what is wrong' });
+  const db = getFirestore();
+  const ref = db.collection('quizzes').doc(req.params.id);
+  const snap = await ref.get();
+  if (!snap.exists) return res.status(404).json({ error: 'Quiz not found' });
+  const q = snap.data();
+  if (!q.machine_translated) return res.status(400).json({ error: 'Only machine-translated quizzes need review' });
+  const review = { ...(q.translation_review || {}), status: decision === 'approve' ? 'approved' : 'rejected',
+                   reviewed_by: req.user.id, reviewed_at: new Date(), note: note || null };
+  await ref.update({ translation_review: review, ...(decision === 'reject' ? { status: 'draft' } : {}) });
+  res.json({ success: true, id: req.params.id, review: review.status });
 }));
 
 // ── POST /extract-subjects — read an uploaded quiz XLSX, return distinct subjects
@@ -857,7 +1009,7 @@ router.get('/analytics', staffOnly, async (req, res) => {
     });
     const top_quizzes = Object.entries(perQuiz).map(([quiz_id, d]) => {
       const q = quizzes[quiz_id] || {};
-      return { quiz_id, title: q.title || quiz_id, class_name: q.class_name || null, subject: q.subject || null,
+      return { quiz_id, title: q.title || quiz_id, title_en: q.title_en || null, class_name: q.class_name || null, subject: q.subject || null,
                topic: q.topic || null, language: q.language || null, status: q.status || null,
                attempts: d.attempts, avg_score_pct: round1(d.total / d.attempts),
                completion_rate: unique_students ? round1((d.students.size / unique_students) * 100) : 0 };
@@ -923,6 +1075,14 @@ router.post('/bulk-action', requirePerm('perm_edit_curriculum'), async (req, res
       return res.status(400).json({ error: 'Select at most 450 quizzes at a time' });
     }
     const db    = getFirestore();
+    // Live only after review: unreviewed translations are left out and reported.
+    let ids = quizIds.map(String), skippedReview = [];
+    if (statusForAction[action] === 'live') {
+      const docs = await db.getAll(...ids.map(id => db.collection('quizzes').doc(id)));
+      skippedReview = docs.filter(d => d.exists && _needsReview(d.data())).map(d => d.id);
+      ids = ids.filter(id => !skippedReview.includes(id));
+      if (!ids.length) return res.status(409).json({ ...NEEDS_REVIEW, skipped_for_review: skippedReview });
+    }
     if (scopeState(req) !== null) { // state officer: every quiz must be their state's
       const docs = await db.getAll(...quizIds.map(id => db.collection('quizzes').doc(String(id))));
       if (docs.some(d => d.exists && !canTouchTargets(req, d.data().target_states))) {
@@ -932,7 +1092,7 @@ router.post('/bulk-action', requirePerm('perm_edit_curriculum'), async (req, res
     const batch = db.batch();
     const now   = new Date();
     const by    = (req.user && req.user.id) || null;
-    quizIds.forEach(id => {
+    ids.forEach(id => {
       const ref = db.collection('quizzes').doc(String(id));
       if (action === 'delete') { batch.delete(ref); return; }
       const status = statusForAction[action];
@@ -942,7 +1102,8 @@ router.post('/bulk-action', requirePerm('perm_edit_curriculum'), async (req, res
       batch.update(ref, upd);
     });
     await batch.commit();
-    res.json({ message: `Applied "${action}" to ${quizIds.length} quizzes`, action, count: quizIds.length });
+    const skipNote = skippedReview.length ? ` · ${skippedReview.length} not reviewed yet, left as they were` : '';
+    res.json({ message: `Applied "${action}" to ${ids.length} quizzes${skipNote}`, action, count: ids.length, skipped_for_review: skippedReview });
   } catch (err) {
     log.error({ err: err.message }, 'Quiz bulk-action failed');
     res.status(500).json({ error: 'Bulk action failed' });
@@ -963,7 +1124,10 @@ router.post('/dispatch-scheduled', staffOnly, async (req, res) => {
     let published = 0;
     for (let i = 0; i < snap.docs.length; i += 400) {
       const batch = db.batch();
-      for (const doc of snap.docs.slice(i, i + 400)) { batch.update(doc.ref, { status: 'live', published_at: now }); published++; }
+      for (const doc of snap.docs.slice(i, i + 400)) {
+        if (_needsReview(doc.data())) continue;   // live only after review
+        batch.update(doc.ref, { status: 'live', published_at: now }); published++;
+      }
       await batch.commit();
     }
     res.json({ published });
@@ -973,3 +1137,5 @@ router.post('/dispatch-scheduled', staffOnly, async (req, res) => {
 });
 
 module.exports = router;
+// For scripts/backfill_quiz_english.js
+module.exports._english = { _englishTitle, _englishRefs, _translateQuestion, _grade, _tr, _langCode };
