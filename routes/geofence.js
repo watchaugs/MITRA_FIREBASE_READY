@@ -282,21 +282,11 @@ async function matchGeofences(lat, lng) {
   return matches;
 }
 
-// Optional district boundaries (Survey of India / LGD-linked GeoJSON with
-// properties { state, district, lgd_code }) at data/india_districts.geojson.
-// If the file is absent, /locate returns district: null and the app shows a
-// district picker fed by /api/locations/districts (LGD list).
-let _IN_DISTRICTS = null;
-function loadIndiaDistricts() {
-  if (_IN_DISTRICTS) return _IN_DISTRICTS;
-  try {
-    const fs = require('fs');
-    const fc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'india_districts.geojson'), 'utf8'));
-    _IN_DISTRICTS = (fc.features || []).filter(f => f.geometry && f.properties && f.properties.district)
-      .map(f => ({ state: f.properties.state, district: f.properties.district, geometry: f.geometry }));
-  } catch (_) { _IN_DISTRICTS = []; }
-  return _IN_DISTRICTS;
-}
+// Official district boundaries (Survey of India / NIC, LGD names) at
+// data/india_districts.geojson — see lib/districtLocator.js and
+// scripts/build_district_boundaries.js. If the file is absent, /locate returns
+// district: null and the app falls back to the LGD district list.
+const { locateDistrict } = require('../lib/districtLocator');
 
 // POST /check-point { lat, lng } — is this point inside a licensed geofence?
 // Used by the app's territory check. (The old GET form put coordinates in the
@@ -313,16 +303,31 @@ router.post('/check-point', async (req, res) => {
   }
 });
 
-// POST /locate { lat, lng } → { state, district } — replaces the app's call to
-// OpenStreetMap Nominatim (F1). Uses only data held on MITRA's own server in
-// India: licensed geofences, the bundled State boundaries and (optionally)
-// district boundaries.
+// POST /locate { lat, lng, acc? } → { state, district, lgd_code, licensed,
+//   district_check, candidates } — replaces the app's call to OpenStreetMap
+// Nominatim (F1). Uses only data held on MITRA's own server in India.
+//   district_check: 'auto'        → one district, certain
+//                   'border'      → near a border; candidates = the 2–3
+//                                    districts the student may pick from
+//                   'none'/'unavailable' → no district (app shows LGD list)
+// acc = the phone's accuracy in metres. Neither the point nor acc is stored
+// or logged.
 router.post('/locate', async (req, res) => {
   const p = readPoint(req);
   if (!p) return res.status(400).json({ error: 'lat and lng required' });
+  // Unknown accuracy → assume an approximate (~2 km) fix. Capped at 5 km.
+  const accM = Number(req.body && req.body.acc);
+  const accKm = Math.min(Number.isFinite(accM) && accM > 0 ? accM : 2000, 5000) / 1000;
+  // + 0.8 km for the 2-decimal rounding, + 0.7 km for the 1:1M official map
+  // and its simplification.
+  const radiusKm = accKm + 1.5;
   try {
     const matches = await matchGeofences(p.lat, p.lng);
-    let state = matches.length ? (matches[0].state || null) : null;
+    const loc = locateDistrict(p.lat, p.lng, radiusKm);
+
+    // The official district layer decides the State too (more exact than the
+    // coarse State map); otherwise licensed geofences, then the State map.
+    let state = loc.state || (matches.length ? (matches[0].state || null) : null);
     if (!state) {
       const seen = new Set();
       for (const e of Object.values(loadIndiaStates().byKey)) {
@@ -332,12 +337,20 @@ router.post('/locate', async (req, res) => {
       }
     }
     if (!state) return res.status(404).json({ error: 'Location is not inside India' });
-    let district = (matches.find(m => m.district && sameState(m.state, state)) || {}).district || null;
-    if (!district) {
-      const hit = loadIndiaDistricts().find(d => sameState(d.state, state) && pointInPolygon(p.lat, p.lng, d.geometry));
-      district = hit ? hit.district : null;
+
+    let district = loc.district;
+    if (!district && !loc.available) {
+      district = (matches.find(m => m.district && sameState(m.state, state)) || {}).district || null;
     }
-    res.json({ state: toName(state) || state, district, licensed: matches.length > 0 });
+    const name = (s) => toName(s) || s;
+    res.json({
+      state: name(state),
+      district,
+      lgd_code: loc.lgd_code || null,
+      licensed: matches.length > 0,
+      district_check: district ? (loc.check === 'unavailable' ? 'auto' : loc.check) : 'none',
+      candidates: (loc.candidates || []).map(c => ({ ...c, state: name(c.state) })),
+    });
   } catch (err) {
     log.error({ err: err.message }, 'locate failed');
     res.status(500).json({ error: 'Locate failed' });

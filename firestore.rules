@@ -73,6 +73,19 @@ service cloud.firestore {
                == resource.data.get('assigned_state_code', null));
     }
 
+    // District: set once at registration (location screen), then locked like
+    // the home State. Only staff can change it (backend / Admin SDK).
+    function districtUnchanged() {
+      return !('assigned_district' in resource.data)
+        || resource.data.assigned_district == null
+        || resource.data.assigned_district == ''
+        || (request.resource.data.get('assigned_district', null) == resource.data.assigned_district
+            && request.resource.data.get('district_lgd_code', null)
+               == resource.data.get('district_lgd_code', null)
+            && request.resource.data.get('district_check', null)
+               == resource.data.get('district_check', null));
+    }
+
     // Class may change only if the lock is absent or older than 90 days,
     // and the write must stamp class_locked_at to the server time.
     function classChangeAllowed() {
@@ -127,7 +140,8 @@ service cloud.firestore {
              'perm_create_users', 'perm_edit_curriculum', 'perm_approve_content',
              'perm_export_data', 'perm_manage_ads'])
         && classChangeAllowed()
-        && homeStateUnchanged();
+        && homeStateUnchanged()
+        && districtUnchanged();
 
       // App users don't delete their own profile from the client; erasure runs
       // through the backend (DPDPA flow) with the Admin SDK.
