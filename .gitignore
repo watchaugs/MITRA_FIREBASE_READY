@@ -11,6 +11,8 @@ yarn-error.log*
 .env.production
 .env.development
 .env.example
+fek.txt
+refresh.txt
 
 # Firebase
 .firebase/
