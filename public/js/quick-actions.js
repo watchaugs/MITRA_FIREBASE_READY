@@ -6,6 +6,8 @@ function openQuizCreator() {
     const tab = document.querySelector('.curr-tab[onclick*="quiz-manager"]');
     if (tab && typeof switchCurrTab === 'function') switchCurrTab('quiz-manager', tab);
     openModal('modal-quiz-single');
+    // Class + Subject may still be filled from before: list their topics now.
+    if (typeof mqsTopicRefresh === 'function') mqsTopicRefresh();
   }, 150);
 }
 
