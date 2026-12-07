@@ -1715,7 +1715,8 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
     </div>
     <div class="filter-btn-group">
       <button class="btn btn-p btn-sm" onclick="loadQuizAnalytics()">🔍 Apply</button>
-      <button class="btn btn-g btn-sm" onclick="exportQuizAnalytics()">⬇️ Export</button>
+      <button class="btn btn-g btn-sm" onclick="exportQuizAnalytics('xlsx')" title="Uses the filters above">⬇️ Excel</button>
+      <button class="btn btn-g btn-sm" onclick="exportQuizAnalytics('csv')" title="Uses the filters above">⬇️ CSV</button>
     </div>
   </div>
 
@@ -3669,7 +3670,9 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
           <label class="toggle-wrap"><input type="checkbox" id="toggle-global-mfa" onchange="updateComplianceSetting('mfa_required', this.checked, this)"><span class="toggle-slider"></span></label>
         </div>
         <input class="inp" id="mfa-user-id" placeholder="One account: email or user ID" style="margin-bottom:8px">
-        <div style="display:flex;gap:6px"><button class="btn btn-p btn-sm" onclick="enforceMfa(true)">Require</button><button class="btn btn-s btn-sm" onclick="enforceMfa(false)">Remove</button></div>
+        <div style="display:flex;gap:6px"><button class="btn btn-p btn-sm" onclick="enforceMfa(true)">Require</button><button class="btn btn-s btn-sm" onclick="enforceMfa(false)" title="Never ask this account for a code, even when it's required for all accounts">Exempt</button></div>
+        <div style="font-size:11px;color:var(--text2);margin-top:8px">Exempted accounts (no sign-in code):</div>
+        <div id="mfa-exempt-list" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;font-size:11px;color:var(--text2)">—</div>
       </div>
       <div style="padding:12px;background:var(--bg3);border:1px solid var(--border);border-radius:10px">
         <div style="font-size:13px;font-weight:600;margin-bottom:6px">🚨 Log a security incident</div>
@@ -3788,7 +3791,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 <!-- ═══════════════════════════════════════════════════════════════════════════
      QUIZ MANAGER & INDIA LOCATIONS — Full JavaScript
 ═══════════════════════════════════════════════════════════════════════════ -->
-<script src="/js/quizzes.js?v=4"></script>
+<script src="/js/quizzes.js?v=5"></script>
 
 <script src="/js/curriculum.js?v=2"></script>
 
@@ -4051,7 +4054,7 @@ body.theme-deepvoid .tn.on   { background: rgba(224,64,251,.15); border-color: r
   </select>
 </div>
 
-<script src="/js/platform.js?v=3"></script>
+<script src="/js/platform.js?v=4"></script>
 
 <!-- ═══════════════════════════════════════════════════════════════
      ADVERTISEMENTS PAGE — inject inside your .main div

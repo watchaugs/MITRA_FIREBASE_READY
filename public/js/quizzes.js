@@ -418,7 +418,12 @@ function quizStatusBadge(status) {
 async function quickPublishQuiz(id) {
   try {
     const res = await fetch(`/api/quiz/${id}/publish`, { method:'POST', headers: authHeaders() });
-    if (res.ok) { showToast('Quiz is now LIVE!'); loadQuizList(); loadQuizManagerStats(); }
+    if (res.ok) {
+      const d = await res.json().catch(() => ({}));
+      const w = (d.waiting_for_review || []).length;
+      showToast(w ? `Quiz is now LIVE in all reviewed languages · ${w} translation(s) join after review` : 'Quiz is now LIVE (all languages)');
+      loadQuizList(); loadQuizManagerStats();
+    }
     else { const e = await res.json().catch(() => ({})); showToast(e.error || 'Publish failed — check backend'); }
   } catch(e) { showToast('Publish failed — network error'); }
 }
@@ -426,7 +431,7 @@ async function quickPublishQuiz(id) {
 async function quickPauseQuiz(id) {
   try {
     const res = await fetch(`/api/quiz/${id}/pause`, { method:'POST', headers: authHeaders() });
-    if (res.ok) { showToast('Quiz paused'); loadQuizList(); }
+    if (res.ok) { showToast('Quiz paused (all languages)'); loadQuizList(); }
     else showToast('Pause failed');
   } catch(e) { showToast('Pause failed — network error'); }
 }
@@ -583,7 +588,9 @@ async function submitQuizReview(decision, andNext) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision, note })
   });
   if (!d) return;
-  showToast(decision === 'approve' ? '✅ Approved — it can now go live' : '✗ Rejected — moved to draft');
+  showToast(decision === 'approve'
+    ? (d.status ? `✅ Approved — now ${d.status === 'published' ? 'live' : d.status}, same as the quiz` : '✅ Approved')
+    : '✗ Rejected — moved to draft');
   const q = (window._quizRows || {})[id];
   if (q) q.translation_review = { ...(q.translation_review || {}), status: d.review || (decision === 'approve' ? 'approved' : 'rejected') };
   const next = andNext ? _qrvNextId(id) : null;
@@ -1246,7 +1253,7 @@ function renderQuizTopTable(quizzes) {
     <tr>
       <td><strong>${escHtml(quizTitle(q))}</strong></td>
       <td>${escHtml(q.class_name||'—')}</td><td>${escHtml(q.subject||'—')}</td>
-      <td>${escHtml(q.topic||'—')}</td><td>${escHtml(langLabel(q.language)||'—')}</td>
+      <td>${escHtml(q.topic||'—')}</td><td>${escHtml(String(q.language||'').split(',').map(s => langLabel(s.trim())).filter(Boolean).join(', ')||'—')}</td>
       <td>${quizStatusBadge(q.status)}</td>
       <td>${parseInt(q.attempts||0).toLocaleString('en-IN')}</td>
       <td>${(q.avg_score_pct ?? q.avg_score) ? (q.avg_score_pct ?? q.avg_score)+'%' : '—'}</td>
@@ -1273,14 +1280,19 @@ function drawOrUpdateChart(canvasId, type, labels, datasets) {
   });
 }
 
-async function exportQuizAnalytics() {
+async function exportQuizAnalytics(format) {
+  const fmt = format === 'csv' ? 'csv' : 'xlsx';
   try {
-    const res = await fetch('/api/quiz/analytics/export?format=xlsx', { headers: authHeaders() });
+    // Same filters as the screen, so the file matches what is shown.
+    const params = new URLSearchParams({ format: fmt, days: document.getElementById('qa-days')?.value || 30 });
+    [['qa-state','state'],['qa-district','district'],['qa-class','class_name'],['qa-subject','subject'],['qa-language','language']]
+      .forEach(([el, key]) => { const v = document.getElementById(el)?.value || ''; if (v) params.append(key, v); });
+    const res = await fetch('/api/quiz/analytics/export?' + params, { headers: authHeaders() });
     if (res.ok) {
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = url; a.download = `MITRA_Quiz_Analytics_${new Date().toISOString().slice(0,10)}.xlsx`;
+      a.href = url; a.download = `MITRA_Quiz_Analytics_${new Date().toISOString().slice(0,10)}.${fmt}`;
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } else { showToast('Export failed — check backend'); }

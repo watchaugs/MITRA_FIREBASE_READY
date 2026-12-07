@@ -730,8 +730,21 @@ async function initLegalPage() {
     set('lk-purged', summary.purged);
     set('lk-mfa', summary.mfa_enabled_users);
   }
+  loadMfaExemptions();
   const ap = await safeFetch('/api/compliance/auto-purge-status');
   if (ap) { const tog = document.getElementById('auto-purge-toggle'); if (tog) tog.checked = !!(ap.auto_purge_enabled ?? ap.enabled); }
+}
+
+// Accounts that are never asked for a sign-in code ("Require" puts one back).
+async function loadMfaExemptions() {
+  const box = document.getElementById('mfa-exempt-list');
+  if (!box) return;
+  const d = await safeFetch('/api/compliance/mfa-exemptions', { silent: true });
+  const rows = (d && d.data) || [];
+  const esc = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  box.innerHTML = rows.length
+    ? rows.map(u => `<span style="display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid var(--border);border-radius:999px">${esc(u.email || u.id)}<button class="btn btn-s btn-sm" style="padding:0 6px;font-size:10px" onclick="enforceMfa(true, '${esc(u.id)}')">Require</button></span>`).join('')
+    : 'None';
 }
 
 async function hardDeleteUser() {
@@ -834,8 +847,8 @@ async function runAutoPurgeNow() {
   if (data?.success) { showToast('♻️ Purge complete — ' + (data.purged_count || 0) + ' account(s) anonymised'); loadAuditLogs(); initLegalPage(); }
 }
 
-async function enforceMfa(enforce) {
-  const userId = document.getElementById('mfa-user-id')?.value?.trim();
+async function enforceMfa(enforce, who) {
+  const userId = (who || document.getElementById('mfa-user-id')?.value || '').trim();
   if (!userId) { showToast('Enter the account email or user ID'); return; }
   const data = await safeFetch('/api/compliance/enforce-mfa', { method: 'POST', body: JSON.stringify({ user_id: userId, enforce }) });
   if (data?.success) { showToast((enforce ? '🔐 ' : '🔓 ') + data.message); initLegalPage(); }

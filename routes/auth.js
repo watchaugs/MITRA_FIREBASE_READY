@@ -150,6 +150,10 @@ function buildLoginResponse(userId, userRow) {
 // / Settings) or when Compliance settings turn it on for everyone.
 async function mfaRequiredFor(db, userRow) {
   if (userRow.mfa_required === true) return true;
+  // Exempted in Legal & Compliance → Sign-in code: the "all accounts" switch
+  // doesn't apply to this account (it used to be ignored, so the code was
+  // still asked).
+  if (userRow.mfa_exempt === true) return false;
   try {
     const s = await db.collection('compliance_settings').doc('_global_settings').get();
     return s.exists && s.data().mfa_required === true;
@@ -287,7 +291,9 @@ router.put('/me/mfa', authenticate, async (req, res) => {
     const db = getFirestore();
     if (!enabled) {
       const s = await db.collection('compliance_settings').doc('_global_settings').get();
-      if (s.exists && s.data().mfa_required === true) {
+      const me = await db.collection('dashboard_users').doc(req.user.id).get();
+      const exempt = me.exists && me.data().mfa_exempt === true;
+      if (s.exists && s.data().mfa_required === true && !exempt) {
         return res.status(400).json({ error: 'MFA is required for every account by the Compliance settings.' });
       }
     }

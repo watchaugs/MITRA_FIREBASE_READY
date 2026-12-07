@@ -245,7 +245,15 @@ async function buildReportScopes(db) {
   } catch (_) {}
   try {
     const s = await db.collection('quizzes').limit(3000).get();
-    s.forEach(d => { const q = d.data(); const k = q.title || q.name; if (k) { joins.bloom[k] = q.blooms_level || q.bloom || ''; joins.board[k] = q.board || ''; joins.qcount[k] = q.question_count || q.questions || ''; } });
+    joins.quizSet = {}; joins.quizName = {};
+    s.forEach(d => { const q = d.data(); const k = q.title || q.name; if (k) { joins.bloom[k] = q.blooms_level || q.bloom || ''; joins.board[k] = q.board || ''; joins.qcount[k] = q.question_count || q.questions || ''; }
+      // The app reports quizzes by id: map every copy to its quiz (set).
+      const set = q.translation_group || d.id;
+      joins.quizSet[d.id] = set;
+      if (set === d.id) {
+        joins.quizName[d.id] = q.title_en || q.title || d.id;
+        joins.bloom[d.id] = q.blooms_level || q.bloom || ''; joins.board[d.id] = q.board || ''; joins.qcount[d.id] = q.question_count || q.questions || '';
+      } });
   } catch (_) {}
   try {
     const s = await db.collection('curriculum').limit(3000).get();

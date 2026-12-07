@@ -18,7 +18,43 @@ const { stripFields } = require('../lib/writeGuard');
 const LIVE_STATUSES = new Set(['live', 'published']);
 // Machine translations go live only after a reviewer approves them.
 const _needsReview = (q) => !!q && q.machine_translated === true && (q.translation_review || {}).status !== 'approved';
-const NEEDS_REVIEW = { error: 'This translation has not been reviewed yet. Open 🔍 Review, compare the English, and approve it before it goes live.' };
+// ── One quiz, many languages ─────────────────────────────────────────────────
+// A quiz's language copies (same translation_group) are ONE quiz: Live,
+// Paused, Scheduled, Archived and the release set on any copy apply to every
+// copy. A copy not reviewed yet keeps its own status and holds the set's in
+// `pending_status`; approving it applies the set's status ("waits, then joins").
+async function _setDocs(db, id) {
+  const snap = await db.collection('quizzes').doc(String(id)).get();
+  if (!snap.exists) return [];
+  const g = snap.data().translation_group;
+  if (!g) return [snap];
+  const sib = await db.collection('quizzes').where('translation_group', '==', g).limit(50).get();
+  const docs = sib.docs.slice();
+  if (!docs.some(d => d.id === snap.id)) docs.push(snap);
+  return docs;
+}
+// Writes `upd` to every copy. Returns the ids of copies waiting for review.
+function _setUpdate(batch, docs, upd) {
+  const waiting = [];
+  for (const d of docs) {
+    if (upd.status && _needsReview(d.data())) {
+      const { status, published_at, published_by, ...rest } = upd;
+      batch.update(d.ref, { ...rest, pending_status: status });
+      waiting.push(d.id);
+    } else {
+      batch.update(d.ref, upd.status ? { ...upd, pending_status: null } : upd);
+    }
+  }
+  return waiting;
+}
+async function _applyToSet(db, id, upd) {
+  const docs = await _setDocs(db, id);
+  if (!docs.length) return null;
+  const batch = db.batch();
+  const waiting = _setUpdate(batch, docs, upd);
+  await batch.commit();
+  return { copies: docs.length, waiting_for_review: waiting };
+}
 const log = require('../lib/logger');
 const bhashini = require('../lib/bhashini');
 const multer = require('multer');
@@ -174,7 +210,7 @@ router.get('/', async (req, res) => {
       // even states without that class or still locked — and with no state
       // sent, every state's quizzes came back.)
       const scope = await stateScope(db, studentState(req, req.query.state));
-      rows = allowedQuizzes(rows, scope, LIVE_STATUSES).map(q => ({ ...q, status: 'live' }));
+      rows = allowedQuizzes(rows.filter(q => !_needsReview(q)), scope, LIVE_STATUSES).map(q => ({ ...q, status: 'live' }));
     } else {
       rows = visibleInState(rows, req.query.state); // geofence: national + requested state
     }
@@ -236,7 +272,7 @@ router.get('/pack/:state', async (req, res) => {
       // Same rule as the quiz list: the student's own open state only ("ALL"
       // used to download every state's quizzes onto the phone).
       const scope = await stateScope(db, studentState(req, stateRaw));
-      rows = allowedQuizzes(rows, scope, LIVE_STATUSES);
+      rows = allowedQuizzes(rows.filter(q => !_needsReview(q)), scope, LIVE_STATUSES);
     } else {
       // State gate + live + released (same rules as the list endpoint).
       rows = visibleInState(rows, stateRaw)
@@ -405,8 +441,9 @@ router.put('/:id', requirePerm('perm_edit_curriculum'), async (req, res) => {
 router.delete('/:id', requirePerm('perm_edit_curriculum'), async (req, res) => {
   try {
     const db = getFirestore();
-    await db.collection('quizzes').doc(req.params.id).update({ status: 'archived' });
-    res.json({ message: 'Quiz archived' });
+    const r = await _applyToSet(db, req.params.id, { status: 'archived', updated_at: new Date() });
+    if (!r) return res.status(404).json({ error: 'Quiz not found' });
+    res.json({ message: 'Quiz archived', ...r });
   } catch { res.status(500).json({ error: 'Failed to delete quiz' }); }
 });
 
@@ -447,10 +484,13 @@ router.post('/attempts/batch', async (req, res) => {
 async function loadAttempts(db, q = {}) {
   const [attemptsSnap, quizzesSnap] = await Promise.all([
     db.collection('quiz_attempts').limit(2000).get(),
-    db.collection('quizzes').limit(500).get(),
+    db.collection('quizzes').limit(1000).get(),
   ]);
   const quizzes = {};
   quizzesSnap.docs.forEach(d => { quizzes[d.id] = { id: d.id, ...d.data() }; });
+  // One quiz, many languages: older attempts carry a language copy's id,
+  // newer ones the quiz's own id. Both count under the quiz (its set).
+  const setOf = (id) => (quizzes[id] && quizzes[id].translation_group) || id;
   const ms = (v) => (v && typeof v.toDate === 'function') ? v.toDate().getTime() : (v ? new Date(v).getTime() : 0);
   const days = parseInt(q.days, 10) || 0;
   const since = days ? Date.now() - days * 86400000 : 0;
@@ -461,7 +501,8 @@ async function loadAttempts(db, q = {}) {
     const max = Number(a.max_score) || 0;
     const raw = Number(a.score) || 0;
     return {
-      quiz_id: a.quiz_id || null, student_id: a.student_id || null,
+      quiz_id: a.quiz_id ? setOf(a.quiz_id) : null, copy_id: a.quiz_id || null,
+      student_id: a.student_id || null,
       pct: max > 0 ? (raw / max) * 100 : raw,
       time_secs: Number(a.time_taken_secs ?? a.time_secs) || 0,
       subject: a.subject || quiz.subject || null,
@@ -535,14 +576,13 @@ router.post('/attempts', async (req, res) => {
 router.post('/:id/publish', requirePerm('perm_edit_curriculum'), async (req, res) => {
   try {
     const db = getFirestore();
-    const cur = await db.collection('quizzes').doc(req.params.id).get();
-    if (cur.exists && _needsReview(cur.data())) return res.status(409).json(NEEDS_REVIEW);
-    await db.collection('quizzes').doc(req.params.id).update({
+    const r = await _applyToSet(db, req.params.id, {
       status: 'published',
       published_at: new Date(),
       published_by: req.user.id,
     });
-    res.json({ success: true, id: req.params.id, status: 'published' });
+    if (!r) return res.status(404).json({ error: 'Quiz not found' });
+    res.json({ success: true, id: req.params.id, status: 'published', ...r });
   } catch (err) {
     res.status(500).json({ error: 'Publish failed', detail: err.message });
   }
@@ -552,12 +592,13 @@ router.post('/:id/publish', requirePerm('perm_edit_curriculum'), async (req, res
 router.post('/:id/pause', requirePerm('perm_edit_curriculum'), async (req, res) => {
   try {
     const db = getFirestore();
-    await db.collection('quizzes').doc(req.params.id).update({
+    const r = await _applyToSet(db, req.params.id, {
       status: 'paused',
       paused_at: new Date(),
       paused_by: req.user.id,
     });
-    res.json({ success: true, id: req.params.id, status: 'paused' });
+    if (!r) return res.status(404).json({ error: 'Quiz not found' });
+    res.json({ success: true, id: req.params.id, status: 'paused', ...r });
   } catch (err) {
     res.status(500).json({ error: 'Pause failed', detail: err.message });
   }
@@ -574,14 +615,13 @@ router.post('/:id/schedule', requirePerm('perm_edit_curriculum'), async (req, re
     // students start seeing it from that moment (checked on every app read).
     const release = cleanRelease({ mode: 'date', at: scheduled_at });
     const db = getFirestore();
-    const cur = await db.collection('quizzes').doc(req.params.id).get();
-    if (cur.exists && _needsReview(cur.data())) return res.status(409).json(NEEDS_REVIEW);
-    await db.collection('quizzes').doc(req.params.id).update({
+    const r = await _applyToSet(db, req.params.id, {
       status: 'live', release,
       scheduled_at: new Date(scheduled_at),
       scheduled_by: req.user.id,
     });
-    res.json({ success: true, id: req.params.id, status: 'live', release, scheduled_at });
+    if (!r) return res.status(404).json({ error: 'Quiz not found' });
+    res.json({ success: true, id: req.params.id, status: 'live', release, scheduled_at, ...r });
   } catch (err) {
     res.status(500).json({ error: 'Schedule failed', detail: err.message });
   }
@@ -595,7 +635,7 @@ router.put('/:id/release-state', requirePerm('perm_edit_curriculum'), async (req
     const doc = await ref.get();
     if (!doc.exists) return res.status(404).json({ error: 'Quiz not found' });
     const release = cleanRelease(mergeStateRelease(doc.data().release, req.body?.state, req.body?.value));
-    await ref.update({ release, release_updated_by: req.user.id, release_updated_at: new Date() });
+    await _applyToSet(db, req.params.id, { release, release_updated_by: req.user.id, release_updated_at: new Date() });
     res.json({ success: true, id: req.params.id, release });
   } catch (err) {
     res.status(400).json({ error: err.message || 'Could not save release' });
@@ -609,7 +649,7 @@ router.put('/:id/release', requirePerm('perm_edit_curriculum'), async (req, res)
     const db = getFirestore();
     const ref = db.collection('quizzes').doc(req.params.id);
     if (!(await ref.get()).exists) return res.status(404).json({ error: 'Quiz not found' });
-    await ref.update({ release, release_updated_by: req.user.id, release_updated_at: new Date() });
+    await _applyToSet(db, req.params.id, { release, release_updated_by: req.user.id, release_updated_at: new Date() });
     await db.collection('audit_log').add({ action: 'quiz_release_set', actor: req.user.id, detail: { quiz_id: req.params.id, release }, created_at: new Date() });
     res.json({ success: true, id: req.params.id, release });
   } catch (err) {
@@ -943,8 +983,21 @@ router.post('/:id/review', requirePerm('perm_edit_curriculum'), caught(async (re
   if (!q.machine_translated) return res.status(400).json({ error: 'Only machine-translated quizzes need review' });
   const review = { ...(q.translation_review || {}), status: decision === 'approve' ? 'approved' : 'rejected',
                    reviewed_by: req.user.id, reviewed_at: new Date(), note: note || null };
-  await ref.update({ translation_review: review, ...(decision === 'reject' ? { status: 'draft' } : {}) });
-  res.json({ success: true, id: req.params.id, review: review.status });
+  // Approved → takes the quiz's current status and release (from the quiz it
+  // was translated from; else the status it was holding while it waited).
+  let join = {};
+  if (decision === 'approve') {
+    let st = q.pending_status || null, rel;
+    const head = q.translation_group && q.translation_group !== req.params.id
+      ? await db.collection('quizzes').doc(q.translation_group).get() : null;
+    if (head && head.exists) { st = head.data().status || st; rel = head.data().release; }
+    if (st) {
+      join = { status: st, pending_status: null, ...(rel !== undefined ? { release: rel } : {}) };
+      if (LIVE_STATUSES.has(st)) Object.assign(join, { published_at: new Date(), published_by: req.user.id });
+    }
+  }
+  await ref.update({ translation_review: review, ...(decision === 'reject' ? { status: 'draft' } : {}), ...join });
+  res.json({ success: true, id: req.params.id, review: review.status, status: join.status || null });
 }));
 
 // ── POST /extract-subjects — read an uploaded quiz XLSX, return distinct subjects
@@ -997,7 +1050,9 @@ router.get('/analytics', staffOnly, async (req, res) => {
     const total_attempts  = rows.length;
     const unique_students = new Set(rows.map(a => a.student_id).filter(Boolean)).size;
     const avg_score_pct   = total_attempts ? round1(rows.reduce((s, a) => s + a.pct, 0) / total_attempts) : 0;
-    const liveQuizzes = Object.values(quizzes).filter(q => ['live', 'published'].includes(q.status)).length;
+    const liveQuizzes = new Set(Object.values(quizzes)
+      .filter(q => ['live', 'published'].includes(q.status))
+      .map(q => q.translation_group || q.id)).size; // one per quiz, all languages
     const completion_rate = (liveQuizzes && unique_students)
       ? round1(Math.min(100, (total_attempts / (liveQuizzes * unique_students)) * 100)) : 0;
 
@@ -1008,14 +1063,18 @@ router.get('/analytics', staffOnly, async (req, res) => {
     const perQuiz = {};
     rows.forEach(a => {
       if (!a.quiz_id) return;
-      perQuiz[a.quiz_id] = perQuiz[a.quiz_id] || { attempts: 0, total: 0, students: new Set() };
+      perQuiz[a.quiz_id] = perQuiz[a.quiz_id] || { attempts: 0, total: 0, students: new Set(), langs: {} };
       perQuiz[a.quiz_id].attempts++; perQuiz[a.quiz_id].total += a.pct;
       if (a.student_id) perQuiz[a.quiz_id].students.add(a.student_id);
+      if (a.language) perQuiz[a.quiz_id].langs[a.language] = (perQuiz[a.quiz_id].langs[a.language] || 0) + 1;
     });
     const top_quizzes = Object.entries(perQuiz).map(([quiz_id, d]) => {
       const q = quizzes[quiz_id] || {};
+      // language = the languages it was taken in (most attempts first)
+      const langs = Object.entries(d.langs).sort((x, y) => y[1] - x[1]);
       return { quiz_id, title: q.title || quiz_id, title_en: q.title_en || null, class_name: q.class_name || null, subject: q.subject || null,
-               topic: q.topic || null, language: q.language || null, status: q.status || null,
+               topic: q.topic || null, language: langs.map(([l]) => l).join(', ') || q.language || null, status: q.status || null,
+               by_language: langs.map(([language, attempts]) => ({ language, attempts })),
                attempts: d.attempts, avg_score_pct: round1(d.total / d.attempts),
                completion_rate: unique_students ? round1((d.students.size / unique_students) * 100) : 0 };
     }).sort((a, b) => b.attempts - a.attempts).slice(0, 10);
@@ -1038,16 +1097,28 @@ router.get('/analytics', staffOnly, async (req, res) => {
 router.get('/analytics/export', requirePerm('perm_export_data'), async (req, res) => {
   try {
     const { rowsToXlsx } = require('../lib/sheetExport');
+    // Same filters as the screen (state, district, class, subject, language, days).
     const { rows, quizzes } = await loadAttempts(getFirestore(), req.query);
-    const out = rows.map(a => ({
-      'Quiz': (quizzes[a.quiz_id] || {}).title || a.quiz_id || '',
-      'Student ID': a.student_id || '',
-      'Score %': round1(a.pct),
-      'Time (secs)': a.time_secs || '',
-      'Subject': a.subject || '', 'Class': a.class_name || '',
-      'State': a.state || '', 'District': a.district || '', 'Language': a.language || '',
-      'Completed At': a.at ? new Date(a.at).toISOString() : '',
-    }));
+    const out = rows.map(a => {
+      const q = quizzes[a.quiz_id] || {};
+      return {
+        'Quiz': q.title_en || q.title || a.quiz_id || '', 'Quiz ID': a.quiz_id || '',
+        'Student ID': a.student_id || '',
+        'Score %': round1(a.pct),
+        'Time (secs)': a.time_secs || '',
+        'Subject': a.subject || '', 'Class': a.class_name || '',
+        'State': a.state || '', 'District': a.district || '', 'Language taken': a.language || '',
+        'Completed At': a.at ? new Date(a.at).toISOString() : '',
+      };
+    });
+    if (String(req.query.format || '').toLowerCase() === 'csv') {
+      const cols = Object.keys(out[0] || { Quiz: '' });
+      const cell = (v) => { const s = String(v ?? ''); return /^[=+\-@]/.test(s) ? `"'${s.replace(/"/g, '""')}"` : `"${s.replace(/"/g, '""')}"`; };
+      const csv = '\uFEFF' + [cols.map(cell).join(','), ...out.map(r => cols.map(c => cell(r[c])).join(','))].join('\r\n');
+      res.setHeader('Content-Disposition', 'attachment; filename="Quiz_Analytics_Export.csv"');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      return res.send(csv);
+    }
     const buf = await rowsToXlsx(out, 'Quiz Attempts');
     res.setHeader('Content-Disposition', 'attachment; filename="Quiz_Analytics_Export.xlsx"');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -1080,35 +1151,39 @@ router.post('/bulk-action', requirePerm('perm_edit_curriculum'), async (req, res
       return res.status(400).json({ error: 'Select at most 450 quizzes at a time' });
     }
     const db    = getFirestore();
-    // Live only after review: unreviewed translations are left out and reported.
-    let ids = quizIds.map(String), skippedReview = [];
-    if (statusForAction[action] === 'live') {
-      const docs = await db.getAll(...ids.map(id => db.collection('quizzes').doc(id)));
-      skippedReview = docs.filter(d => d.exists && _needsReview(d.data())).map(d => d.id);
-      ids = ids.filter(id => !skippedReview.includes(id));
-      if (!ids.length) return res.status(409).json({ ...NEEDS_REVIEW, skipped_for_review: skippedReview });
+    const ids = [...new Set(quizIds.map(String))];
+    // Delete stays per copy (only the ticked ones). Status changes reach every
+    // language of each ticked quiz; unreviewed copies wait, then join.
+    const docs = [];
+    if (action === 'delete') {
+      (await db.getAll(...ids.map(id => db.collection('quizzes').doc(id)))).forEach(d => { if (d.exists) docs.push(d); });
+    } else {
+      const seen = new Set();
+      for (const id of ids) {
+        for (const d of await _setDocs(db, id)) if (!seen.has(d.id)) { seen.add(d.id); docs.push(d); }
+      }
     }
     if (scopeState(req) !== null) { // state officer: every quiz must be their state's
-      const docs = await db.getAll(...quizIds.map(id => db.collection('quizzes').doc(String(id))));
-      if (docs.some(d => d.exists && !canTouchTargets(req, d.data().target_states))) {
+      if (docs.some(d => !canTouchTargets(req, d.data().target_states))) {
         return res.status(403).json(OUT_OF_STATE(req));
       }
     }
-    const batch = db.batch();
     const now   = new Date();
     const by    = (req.user && req.user.id) || null;
-    ids.forEach(id => {
-      const ref = db.collection('quizzes').doc(String(id));
-      if (action === 'delete') { batch.delete(ref); return; }
-      const status = statusForAction[action];
-      const upd = { status, updated_at: now };
-      if (status === 'live')   Object.assign(upd, { published_at: now, published_by: by });
-      if (status === 'paused') Object.assign(upd, { paused_at: now, paused_by: by });
-      batch.update(ref, upd);
-    });
-    await batch.commit();
-    const skipNote = skippedReview.length ? ` · ${skippedReview.length} not reviewed yet, left as they were` : '';
-    res.json({ message: `Applied "${action}" to ${ids.length} quizzes${skipNote}`, action, count: ids.length, skipped_for_review: skippedReview });
+    const status = statusForAction[action];
+    const upd = { status, updated_at: now };
+    if (status === 'live')   Object.assign(upd, { published_at: now, published_by: by });
+    if (status === 'paused') Object.assign(upd, { paused_at: now, paused_by: by });
+    const skippedReview = [];
+    for (let i = 0; i < docs.length; i += 400) { // a batch holds at most 500
+      const batch = db.batch();
+      const part = docs.slice(i, i + 400);
+      if (action === 'delete') part.forEach(d => batch.delete(d.ref));
+      else skippedReview.push(..._setUpdate(batch, part, upd));
+      await batch.commit();
+    }
+    const skipNote = skippedReview.length ? ` · ${skippedReview.length} translation(s) join after review` : '';
+    res.json({ message: `Applied "${action}" to ${docs.length} quizzes (all languages)${skipNote}`, action, count: docs.length, skipped_for_review: skippedReview });
   } catch (err) {
     log.error({ err: err.message }, 'Quiz bulk-action failed');
     res.status(500).json({ error: 'Bulk action failed' });

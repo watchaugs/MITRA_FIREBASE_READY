@@ -8,7 +8,7 @@ const { sameState, isNational: isNationalState, toName } = require('../lib/state
 const { scopeState, canAccessState, filterByState } = require('../lib/stateScope');
 const { canGrantRole } = require('../middleware/auth');
 const { pickFields } = require('../lib/writeGuard');
-const { CONSENT_STATUSES } = require('../lib/consentStatus');
+const { CONSENT_STATUSES, consentStatus } = require('../lib/consentStatus');
 
 // D3: consent numbers from count() queries (about 1 read per 1,000 records)
 // instead of reading every consent record on each page visit. Uses the
@@ -453,7 +453,18 @@ router.get('/reports/summary', requirePerm('perm_manage_compliance'), async (req
     // Cheap count() aggregations (about 1 read per 1,000 documents)
     let audit_events_recent = null, mfa_enabled_users = null;
     try { audit_events_recent = (await db.collection('audit_log').count().get()).data().count; } catch (_) {}
-    try { mfa_enabled_users = (await db.collection('dashboard_users').where('mfa_required', '==', true).count().get()).data().count; } catch (_) {}
+    try {
+      // With "all accounts" on, everyone except the exempted gets a code.
+      const users = db.collection('dashboard_users');
+      const g = await db.collection('compliance_settings').doc('_global_settings').get();
+      if (g.exists && g.data().mfa_required === true) {
+        const all = (await users.count().get()).data().count;
+        const ex = (await users.where('mfa_exempt', '==', true).count().get()).data().count;
+        mfa_enabled_users = all - ex;
+      } else {
+        mfa_enabled_users = (await users.where('mfa_required', '==', true).count().get()).data().count;
+      }
+    } catch (_) {}
     res.json({
       total_users: cc.total,
       consented,
@@ -520,20 +531,39 @@ router.post('/enforce-mfa', requirePerm('perm_manage_compliance'), async (req, r
     }
     // Only someone who outranks the account (and covers its state) may change
     // its sign-in code rule — a compliance officer can't drop a master admin's.
+    // A master admin may also set it for ANOTHER master admin (never their own).
     const target = doc.data() || {};
-    if (doc.id === req.user.id || !canGrantRole(req.user.role, target.role) || !canAccessState(req, target.assigned_state)) {
+    const peerMaster = req.user.role === 'master_admin' && target.role === 'master_admin';
+    if (doc.id === req.user.id || !(peerMaster || canGrantRole(req.user.role, target.role)) || !canAccessState(req, target.assigned_state)) {
       return res.status(403).json({ error: 'You cannot change sign-in security for this account.' });
     }
-    await ref.update({ mfa_required: !!enforce, updated_at: new Date() });
+    // Require → always asked for a code. Exempt → never asked, even when the
+    // "all accounts" switch is on. Audited either way.
+    await ref.update({ mfa_required: !!enforce, mfa_exempt: !enforce, updated_at: new Date() });
     await db.collection('audit_log').add({
-      action: enforce ? 'mfa_enforced' : 'mfa_removed', actor: req.user.id,
+      action: enforce ? 'mfa_enforced' : 'mfa_exempted', actor: req.user.id,
       detail: { user_id: doc.id }, created_at: new Date(),
     });
-    res.json({ success: true, message: `${enforce ? 'MFA required' : 'MFA removed'} for ${doc.data().email}` });
+    res.json({ success: true, message: `${enforce ? 'Sign-in code required' : 'Exempt from sign-in code'} for ${doc.data().email}` });
   } catch (err) {
     res.status(500).json({ error: 'Could not update MFA', detail: err.message });
   }
 });
+// Accounts exempted from the sign-in code (only those in the viewer's scope).
+router.get('/mfa-exemptions', requirePerm('perm_view_legal'), async (req, res) => {
+  try {
+    const snap = await getFirestore().collection('dashboard_users')
+      .where('mfa_exempt', '==', true).limit(200).get();
+    const rows = snap.docs.map(d => {
+      const u = d.data() || {};
+      return { id: d.id, email: u.email || '', role: u.role || '', assigned_state: u.assigned_state || '' };
+    }).filter(u => canAccessState(req, u.assigned_state));
+    res.json({ data: rows });
+  } catch (err) {
+    res.status(500).json({ error: 'Could not load exemptions', detail: err.message });
+  }
+});
+
 // Consent PII (guardian name etc.) is encrypted at rest once
 // FIELD_ENCRYPTION_KEY is set; the family's data copy must be readable.
 function readableConsent(rec) {
@@ -784,14 +814,29 @@ router.get('/consent-log/export', requirePerm('perm_export_data'), async (req, r
   try {
     if (NATIONAL_ONLY(req, res)) return; // every state's consent log: national staff only
     const db   = getFirestore();
-    const snap = await db.collection('consent_records').limit(5000).get();
-    const rows = snap.docs.map(d => {
+    // Every record (was the first 5,000), 1,000 per read.
+    const docs = [];
+    let last = null;
+    for (;;) {
+      let qy = db.collection('consent_records').orderBy('__name__').limit(1000);
+      if (last) qy = qy.startAfter(last);
+      const page = await qy.get();
+      docs.push(...page.docs);
+      if (page.size < 1000) break;
+      last = page.docs[page.docs.length - 1];
+    }
+    const iso = (v) => (v && v.toDate ? v.toDate().toISOString() : (v ? new Date(v).toISOString() : ''));
+    const rows = docs.map(d => {
       const c = d.data();
       return {
         'Student ID':      c.student_id || d.id,
+        'Status':          consentStatus(c),
         'Consent Version': c.version || '',
+        'Privacy Policy Version': c.policy_version || '',
         'Granted':         c.granted ? 'Yes' : 'No',
-        'Granted At':      c.granted_at && c.granted_at.toDate ? c.granted_at.toDate().toISOString() : '',
+        'Granted At':      iso(c.granted_at),
+        'Withdrawn At':    iso(c.revoked_at),
+        'Verified Parental': c.verified_parental ? 'Yes' : 'No',
         'Consents':        c.consents ? JSON.stringify(c.consents) : '',
       };
     });
