@@ -683,8 +683,9 @@ function openQuizBuilderPrefilled() {
   };
   copy('qc-class', 'mqs-class');
   copy('qc-subject', 'mqs-subject');
-  copy('qc-topic', 'mqs-topic');
   copy('qc-title', 'mqs-title');
+  // Topic: the Curriculum tree's topics for this Class + Subject.
+  mqsTopicRefresh((document.getElementById('qc-topic')?.value || '').trim());
   // Language dropdown options load async; copy the chosen value if present.
   const qLang = document.getElementById('qc-language');
   const mLang = document.getElementById('mqs-language');
@@ -698,6 +699,67 @@ function openQuizBuilderPrefilled() {
   openModal('modal-quiz-single');
 }
 let mqsQuestions = [];
+
+// ── Topic dropdown, fed by the Curriculum tree ──────────────────────────────
+// Class + Subject (and the Target States, when any are picked) decide the
+// list, so a quiz's topic always matches the tree. "＋ New topic…" adds it to
+// the chosen states' trees (same as the AR upload form).
+function _mqsStates() {
+  const sel = document.getElementById('mqs-states');
+  return sel ? [...sel.selectedOptions].map(o => o.value).filter(Boolean) : [];
+}
+function mqsTopicRefresh(keep) {
+  if (typeof _topicOptions !== 'function') return Promise.resolve();
+  return _topicOptions(document.getElementById('mqs-topic'),
+    document.getElementById('mqs-class')?.value || '',
+    document.getElementById('mqs-subject')?.value || '',
+    _mqsStates(), keep);
+}
+async function mqsTopicAddNew() {
+  const cls = document.getElementById('mqs-class')?.value || '';
+  const subj = document.getElementById('mqs-subject')?.value || '';
+  const states = _mqsStates();
+  if (!states.length) {
+    showToast('⚠ Pick the Target State(s) first — a new topic is added to those states\' curriculum trees');
+    return mqsTopicRefresh('');
+  }
+  const name = (prompt(`New topic for ${cls} · ${subj}\nIt will be added to: ${states.join(', ')}`) || '').trim();
+  if (!name) return mqsTopicRefresh('');
+  const d = await safeFetch('/api/curriculum/topics', { method: 'POST',
+    body: JSON.stringify({ states, class_name: cls, subject: subj, topic: name }) });
+  if (d) {
+    if (typeof _currLoaded !== 'undefined') _currLoaded = false;
+    showToast(`✅ "${name}" added to ${(d.added || []).join(', ')}`);
+  }
+  return mqsTopicRefresh(d ? name : '');
+}
+document.addEventListener('DOMContentLoaded', () => {
+  ['mqs-class', 'mqs-subject', 'mqs-states'].forEach(id =>
+    document.getElementById(id)?.addEventListener('change', () => mqsTopicRefresh()));
+  document.getElementById('mqs-topic')?.addEventListener('change', (e) => {
+    if (e.target.value === '__new__') mqsTopicAddNew();
+  });
+});
+
+// Question labels follow what's on screen: removing Q3 of 3 makes the next
+// one Q3 again (stored slots keep their index; only the labels renumber).
+function mqsRenumber() {
+  const box = document.getElementById('mqs-questions-container');
+  if (!box) return;
+  let n = 0;
+  box.querySelectorAll('.mqs-qnum').forEach(el => {
+    n++;
+    el.textContent = `Q${n}${el.dataset.suffix || ''}`;
+  });
+}
+// Empty builder after a save, so the next quiz starts at Q1 with no leftovers.
+function mqsResetQuestions() {
+  mqsQuestions = [];
+  const box = document.getElementById('mqs-questions-container');
+  if (box) box.innerHTML = '';
+  const ph = document.getElementById('mqs-q-placeholder');
+  if (ph) ph.style.display = '';
+}
 
 // type: undefined / 'mcq' = normal question, 'picture' = pick the right
 // picture, 'sequence' = put the steps in the right order.
@@ -718,12 +780,13 @@ function addQuizQuestion(type) {
     div.innerHTML = mqsRoundHtml(idx);
     container.appendChild(div);
     if (type === 'sequence') mqsRenderSeq(idx);
+    mqsRenumber();
     return;
   }
   mqsQuestions.push({ q:'', a:'', b:'', c:'', d:'', ans:'A', expl:'' });
   div.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
-      <div style="font-size:12px;font-weight:600;color:var(--text2)">Q${idx+1}</div>
+      <div class="mqs-qnum" style="font-size:12px;font-weight:600;color:var(--text2)">Q${idx+1}</div>
       <button class="btn btn-r btn-sm" style="padding:3px 8px;font-size:11px" onclick="removeQuestion(${idx})">✕ Remove</button>
     </div>
     <div class="form-row"><label class="lbl">Question *</label>
@@ -747,6 +810,7 @@ function addQuizQuestion(type) {
       </div>
     </div>`;
   container.appendChild(div);
+  mqsRenumber();
 }
 
 // ── Picture / sequence rounds ────────────────────────────────────────────────
@@ -754,7 +818,7 @@ function mqsRoundHtml(idx) {
   const q = mqsQuestions[idx];
   const head = `
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
-      <div style="font-size:12px;font-weight:600;color:var(--text2)">Q${idx+1} · ${q.type === 'picture' ? '🖼️ Picture round' : '🔢 Sequence round'}</div>
+      <div class="mqs-qnum" data-suffix=" · ${q.type === 'picture' ? '🖼️ Picture round' : '🔢 Sequence round'}" style="font-size:12px;font-weight:600;color:var(--text2)">Q${idx+1} · ${q.type === 'picture' ? '🖼️ Picture round' : '🔢 Sequence round'}</div>
       <button class="btn btn-r btn-sm" style="padding:3px 8px;font-size:11px" onclick="removeQuestion(${idx})">✕ Remove</button>
     </div>
     <div class="form-row"><label class="lbl">Question *</label>
@@ -774,8 +838,8 @@ function mqsRoundHtml(idx) {
       <input type="file" accept="image/png,image/jpeg,image/webp" style="display:none" onchange="mqsPickImage(${idx},'${k}',this)">
     </label>`;
   const opts = ['A','B','C','D'].map((L, i) => `
-      <div><label class="lbl">Picture ${L}${i < 2 ? ' *' : ''}</label>${slot(i, 'Choose picture')}
-        <input class="inp" placeholder="Caption (optional)" onchange="mqsQuestions[${idx}].caps[${i}]=this.value"></div>`).join('');
+      <div><label class="lbl">Option ${L}${i < 2 ? ' *' : ''}</label>${slot(i, 'Choose picture (optional)')}
+        <input class="inp" placeholder="Text answer, or caption for the picture" onchange="mqsQuestions[${idx}].caps[${i}]=this.value"></div>`).join('');
   return head + `
     <div class="form-row"><label class="lbl">Picture with the question (optional)</label>${slot('q', 'Choose picture')}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">${opts}</div>
@@ -787,7 +851,7 @@ function mqsRoundHtml(idx) {
         </select>
       </div>${expl.replace('class="form-row"', '')}
     </div>
-    <div style="font-size:11px;color:var(--text2);margin-top:6px">Pictures are shrunk to 640 px before upload. Fill at least 2; empty slots are left out.</div>`;
+    <div style="font-size:11px;color:var(--text2);margin-top:6px">Each option can be a picture, text, or both — fill at least 2 (empty ones are left out). The question picture is optional. Pictures are shrunk to 640 px before upload.</div>`;
 }
 
 function mqsRenderSeq(idx) {
@@ -890,14 +954,17 @@ function mqsBuildQuestions() {
       out.push({ type: 'sequence', question_text: q.q, options: items, correct_answer_index: 0, explanation: q.expl || '' });
       continue;
     }
-    const filled = [0, 1, 2, 3].filter(i => q.imgs[i]);
-    if (filled.length < 2) { showToast(`Q${n+1}: add at least 2 pictures`); return null; }
+    // An option counts when it has a picture OR text (or both). The question
+    // picture stays optional.
+    const has = i => !!q.imgs[i] || !!String(q.caps[i] || '').trim();
+    const filled = [0, 1, 2, 3].filter(has);
+    if (filled.length < 2) { showToast(`Q${n+1}: fill at least 2 options — a picture or text each`); return null; }
     const ai = letters.indexOf(String(q.ans || 'A').toUpperCase());
-    if (!q.imgs[ai]) { showToast(`Q${n+1}: the correct answer (${letters[ai]}) has no picture`); return null; }
+    if (!has(ai)) { showToast(`Q${n+1}: the correct answer (${letters[ai]}) is empty — add a picture or text`); return null; }
     out.push({
       type: 'picture', question_text: q.q,
       options: filled.map(i => String(q.caps[i] || '').trim()),
-      option_images: filled.map(i => q.imgs[i]),
+      option_images: filled.map(i => q.imgs[i] || ''), // '' = text-only option
       correct_answer_index: filled.indexOf(ai),
       ...(q.qimg ? { question_image: q.qimg } : {}),
       explanation: q.expl || '',
@@ -910,6 +977,7 @@ function removeQuestion(idx) {
   const el = document.getElementById(`mqs-q-${idx}`);
   if (el) el.remove();
   mqsQuestions[idx] = null;
+  mqsRenumber();
   const remaining = mqsQuestions.filter(Boolean);
   if (!remaining.length) {
     const ph = document.getElementById('mqs-q-placeholder');
@@ -934,6 +1002,7 @@ async function saveMqsQuiz(desiredStatus, release) {
 
   if (!title) return showToast('Quiz title required');
   if (!cls || !subject) return showToast('Class and subject required');
+  if (!topic || topic === '__new__') return showToast('Pick a topic from the Curriculum tree (or ＋ New topic…)');
 
   const questions = mqsBuildQuestions();
   if (!questions) return;
@@ -976,7 +1045,7 @@ async function saveMqsQuiz(desiredStatus, release) {
 
     showToast(`✅ Quiz saved as ${quiz.status === 'live' ? 'LIVE' : 'draft'} with ${upData.uploaded} question(s)` + (quiz.status === 'live' ? ' — use 📅 to control when students see it' : ''));
     closeModal('modal-quiz-single');
-    mqsQuestions = [];
+    mqsResetQuestions();
     loadQuizManagerStats();
     if (typeof loadQuizList === 'function') loadQuizList();
     return quiz.id;

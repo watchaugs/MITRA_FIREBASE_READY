@@ -855,7 +855,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
         </select>
       </div>
       <div><label class="lbl">Topic *</label>
-        <input class="inp" id="mqs-topic" placeholder="e.g. Photosynthesis">
+        <select class="sel" id="mqs-topic"><option value="">Pick Class + Subject first</option></select>
       </div>
       <div><label class="lbl">Language *</label>
         <select class="sel" id="mqs-language"><option value="">Select Language</option></select>
@@ -875,7 +875,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
       <div class="card-title">Questions</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn btn-s btn-sm" onclick="addQuizQuestion()">+ Add Question</button>
-        <button class="btn btn-s btn-sm" onclick="addQuizQuestion('picture')" title="Students pick the right picture">🖼️ + Picture round</button>
+        <button class="btn btn-s btn-sm" onclick="addQuizQuestion('picture')" title="Answer choices can be pictures, text, or both">🖼️ + Picture round</button>
         <button class="btn btn-s btn-sm" onclick="addQuizQuestion('sequence')" title="Students put the steps in the right order">🔢 + Sequence round</button>
       </div>
     </div>
@@ -959,9 +959,9 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
   <div class="topbar-nav">
     <button class="tn on" data-page="dashboard" data-permission="perm_view_dashboard" onclick="showPage('dashboard',this)">🏠 Dashboard</button>
     <button class="tn" data-page="curriculum" data-permission="perm_view_curriculum" onclick="showPage('curriculum',this)">📚 Curriculum Map</button>
+    <button class="tn" data-page="ar-assets" data-permission="perm_view_ar_assets" onclick="showPage('ar-assets',this)">🎮 AR Assets</button>
     <button class="tn" data-page="analytics" data-permission="perm_view_analytics" onclick="showPage('analytics',this)">📊 Analytics</button>
     <button class="tn" data-page="app-builder" data-permission="perm_view_app_builder" onclick="showPage('app-builder',this)">🛠️ App Manager</button>
-    <button class="tn" data-page="ar-assets" data-permission="perm_view_ar_assets" onclick="showPage('ar-assets',this)">🎮 AR Assets</button>
     <button class="tn" data-page="notifications" data-permission="perm_view_notif" onclick="showPage('notifications',this)">🔔 Notifications</button>
     <button class="tn" data-page="users" data-permission="perm_view_users" onclick="showPage('users',this)">👥 User Management</button>
     <button class="tn" data-page="compliance" data-permission="perm_view_legal" onclick="showPage('compliance',this)">⚖️ Legal & Compliance</button>
@@ -989,10 +989,10 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 <div class="sidebar">
   <div class="sb-btn on" data-permission="perm_view_dashboard" title="Dashboard" aria-label="Dashboard" onclick="showPage('dashboard',null,this)">🏠</div>
   <div class="sb-btn" data-permission="perm_view_curriculum" title="Curriculum Map" aria-label="Curriculum Map" onclick="showPage('curriculum',null,this)">📚</div>
+  <div class="sb-btn" data-permission="perm_view_ar_assets" title="AR Assets" aria-label="AR Assets" onclick="showPage('ar-assets',null,this)">🎮</div>
   <div class="sb-btn" data-permission="perm_view_analytics" title="Analytics" aria-label="Analytics" onclick="showPage('analytics',null,this)">📊</div>
   <div class="sb-btn" data-permission="perm_view_app_builder" title="App Manager" aria-label="App Manager" onclick="showPage('app-builder',null,this)">🛠️</div>
   <div class="sb-divider"></div>
-  <div class="sb-btn" data-permission="perm_view_ar_assets" title="AR Assets" aria-label="AR Assets" onclick="showPage('ar-assets',null,this)">🎮</div>
   <div class="sb-btn" data-permission="perm_view_notif" title="Notifications" aria-label="Notifications" onclick="showPage('notifications',null,this)">🔔</div>
   <div class="sb-btn" data-permission="perm_view_legal" title="Legal & Compliance" aria-label="Legal & Compliance" onclick="showPage('compliance',null,this)">⚖️</div>
   <div class="sb-btn" data-permission="perm_view_ads" title="Advertisement Manager" aria-label="Advertisement Manager" onclick="showPage('advertisements',null,this)">📣</div>
@@ -3788,7 +3788,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 <!-- ═══════════════════════════════════════════════════════════════════════════
      QUIZ MANAGER & INDIA LOCATIONS — Full JavaScript
 ═══════════════════════════════════════════════════════════════════════════ -->
-<script src="/js/quizzes.js?v=3"></script>
+<script src="/js/quizzes.js?v=4"></script>
 
 <script src="/js/curriculum.js?v=2"></script>
 

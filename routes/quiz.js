@@ -26,8 +26,9 @@ const storage = require('../lib/storage');
 
 // ── Question rounds ──────────────────────────────────────────────────────────
 // A question is a normal MCQ unless `type` says otherwise:
-//   picture  → options are captions (may be blank); option_images[i] is the
-//              picture for option i; optional question_image. 2–4 options.
+//   picture  → 2–4 options, each a picture, text, or both: options[i] is the
+//              text/caption, option_images[i] the picture ('' = text only);
+//              optional question_image.
 //   sequence → options are the steps in the RIGHT order (3–6); the app shuffles
 //              them. correct_answer_index is always 0 (= the right order).
 // Pictures are uploaded through POST /image and served like AR files.
@@ -60,9 +61,12 @@ function roundFields(q, n) {
     }
     return { type };
   }
-  const imgs = (Array.isArray(q.option_images) ? q.option_images : []).map(cleanQuizImg);
-  if (imgs.length < 2 || imgs.length > 4 || imgs.some(u => !u) || imgs.length !== opts.length) {
-    throw new Error(`Question ${n}: a picture round needs 2 to 4 pictures, one per option`);
+  // Each option is a picture, text, or both ('' picture = text-only option).
+  // The question picture stays optional.
+  const raw = Array.isArray(q.option_images) ? q.option_images : [];
+  const imgs = opts.map((_, i) => cleanQuizImg(raw[i]));
+  if (opts.length < 2 || opts.length > 4 || opts.some((o, i) => !o && !imgs[i])) {
+    throw new Error(`Question ${n}: a picture round needs 2 to 4 options, each with a picture or text`);
   }
   const out = { type, option_images: imgs };
   const qi = cleanQuizImg(q.question_image);
