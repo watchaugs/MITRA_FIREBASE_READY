@@ -46,7 +46,7 @@ function matches(doc, [field, op, value]) {
   const v = comparable(field === '__name__' ? doc.__id : getPath(doc, field));
   const w = comparable(value);
   switch (op) {
-    case '==': return v === w;
+    case '==': return Array.isArray(v) && Array.isArray(w) ? JSON.stringify(v) === JSON.stringify(w) : v === w;
     case '!=': return v !== undefined && v !== w;
     case '<': return v !== undefined && v < w;
     case '<=': return v !== undefined && v <= w;

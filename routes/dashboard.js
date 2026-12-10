@@ -21,8 +21,14 @@ router.get('/summary', async (req, res) => {
     ]);
     // Count unique student_ids from per-student 'sessions' subcollections
     // (the app writes students/{id}/sessions, read via collectionGroup).
-    let active_students = 0;
+    let active_students = 0, active_students_as_of = null;
     try {
+      // From BigQuery at the last 🔄 Refresh: every student, no cap.
+      const meta = await db.collection('analytics_quiz').doc('meta').get();
+      const a = meta.exists ? meta.data().active_students : null;
+      if (a && typeof a.d7 === 'number') { active_students = a.d7; active_students_as_of = meta.data().refreshed_at; }
+    } catch (_) { /* fall back to the live count below */ }
+    if (!active_students_as_of) try {
       // Each 'sessions' doc is a BATCH wrapper holding batched_events[]; the
       // student_id lives inside those events, not on the wrapper — so read the
       // full doc and unwrap (a .select('student_id') projection returns nothing).
@@ -50,7 +56,7 @@ router.get('/summary', async (req, res) => {
       published_assets:  assets.size,
       published_quizzes: quizzes.size,
       live_ad_campaigns: campaigns.docs.filter(d => isRunning(d.data())).length,
-      active_students,
+      active_students, active_students_as_of,
       active_geofences:  geofences.size,   // was missing → card always showed 0
       pending_approvals: reviews.size,     // was missing → Pending Reviews always 0
     });

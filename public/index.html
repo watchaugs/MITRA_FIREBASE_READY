@@ -1018,7 +1018,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
   <!-- LIVE KPI CARDS — loaded from /api/dashboard/summary -->
   <div class="stat-row" id="home-kpi-row">
     <div class="sc" style="--gc:rgba(99,102,241,.18)"><div class="sc-label">Live AR Apps</div><div class="sc-val" id="hk-live-apps">—</div><div class="sc-trend" id="hk-live-apps-sub">Loading…</div></div>
-    <div class="sc" style="--gc:rgba(16,185,129,.15)"><div class="sc-label">Active Students</div><div class="sc-val" id="hk-students">—</div><div class="sc-trend">Synced in last 7 days</div></div>
+    <div class="sc" style="--gc:rgba(16,185,129,.15)"><div class="sc-label">Active Students</div><div class="sc-val" id="hk-students">—</div><div class="sc-trend" id="hk-students-sub">Synced in last 7 days</div></div>
     <div class="sc" style="--gc:rgba(245,158,11,.15)"><div class="sc-label">Active Geofences</div><div class="sc-val" id="hk-geofences">—</div><div class="sc-trend">State regions live</div></div>
     <div class="sc" style="--gc:rgba(236,72,153,.15)"><div class="sc-label">Pending Reviews</div><div class="sc-val" id="hk-pending" style="cursor:pointer" onclick="showPage('ar-assets',null,null)">—</div><div class="sc-trend">Click to review</div></div>
     <div class="sc" style="--gc:rgba(6,182,212,.15)"><div class="sc-label">User Accounts</div><div class="sc-val" id="hk-users">—</div><div class="sc-trend">Dashboard access</div></div>
@@ -1120,7 +1120,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
   </div>
 </div><!-- /#page-dashboard -->
 
-<script src="/js/quick-actions.js?v=2"></script>
+<script src="/js/quick-actions.js?v=3"></script>
 
 <div class="page" id="page-curriculum">
   <div class="hero" style="background:linear-gradient(135deg,rgba(245,158,11,.10),rgba(16,185,129,.07),rgba(99,102,241,.06));border-color:rgba(245,158,11,.25);margin-bottom:20px">
@@ -1391,7 +1391,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 
     <div class="quiz-command-bar" style="display: flex; gap: 10px; margin-bottom: 20px; align-items: center; flex-wrap: wrap; background: var(--bg2); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
       <input type="text" id="quiz-search-filter" oninput="renderQuizTree()" placeholder="Search name, title or topic…" class="form-input" style="width: 230px; padding: 6px 12px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--text);">
-      <select class="sel" id="qf-state" onchange="renderQuizTree()" style="width:140px"><option value="">Any state</option></select>
+      <select class="sel" id="qf-state" onchange="loadQuizList()" style="width:170px" title="Pick a state to load its quizzes"><option value="">— Pick a state —</option></select>
       <select class="sel" id="qf-lang" onchange="renderQuizTree()" style="width:140px"><option value="">All languages</option></select>
       <select class="sel" id="qf-class" onchange="renderQuizTree()" style="width:110px"><option value="">All classes</option></select>
       <select class="sel" id="qf-subject" onchange="renderQuizTree()" style="width:130px"><option value="">All subjects</option></select>
@@ -1399,6 +1399,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
       <button class="btn btn-s btn-sm" onclick="qtClearFilters()" title="Clear search and filters">✕ Clear</button>
       <button class="btn btn-s btn-sm" onclick="qtExpandAll(true)" title="Open every section">⊞ Expand all</button>
       <button class="btn btn-s btn-sm" onclick="qtExpandAll(false)" title="Close every section">⊟ Collapse all</button>
+      <button class="btn btn-p btn-sm" id="qt-number-btn" style="display:none" onclick="qtBackfillVersions()" title="Give quizzes made before numbering their v1, v2… once, in the order they were made">🔢 Number quizzes</button>
 
       <div style="border-left: 1px solid var(--border); height: 24px; margin: 0 10px;"></div>
 
@@ -1458,6 +1459,8 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
       <button class="btn btn-g" onclick="exportAnalyticsData('csv')">📄 CSV</button>
       <button class="btn btn-p" onclick="exportAnalyticsData('pptx')">📊 Download PPT</button>
       <button class="btn btn-g" onclick="downloadAnalyticalReport()" title="Download the 16-sheet summary workbook (XLSX) for the scope selected above (All India or a state)">📑 Summary XLSX</button>
+      <button class="btn btn-g" onclick="printReportPdf('monthly')" title="Key numbers and top 10 of each table — Print → Save as PDF">🖨️ Monthly PDF</button>
+      <button class="btn btn-g" onclick="printReportPdf('summary')" title="Every table, as in the Summary XLSX — Print → Save as PDF">🖨️ Summary PDF</button>
       <button class="btn btn-s" onclick="exportRawDataset()" title="Export the FULL raw dataset from the warehouse to downloadable files (free BigQuery extract)">🗄️ Raw dataset</button>
       <button id="btn-sync-telemetry" class="btn btn-s" onclick="syncTelemetry()" title="Pull new app telemetry from Firestore into the data warehouse, then refresh">⬇️ Sync telemetry</button>
       <button id="btn-refresh-analytics" class="btn btn-g" onclick="refreshAnalyticsSnapshot()" title="Recompute analytics from the data warehouse — run once or twice a month">🔄 Refresh data</button>
@@ -1493,7 +1496,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
     <div class="an-tab active" onclick="switchAnTab('student', this)">🧑‍🎓 Student App Usage</div>
     <div class="an-tab" onclick="switchAnTab('classroom', this)">🏫 Classroom & Subject</div>
     <div class="an-tab" onclick="switchAnTab('replay', this)">🔁 Replay & Repeat Engagement</div>
-    <div class="an-tab" onclick="switchAnTab('funnel', this); loadFunnel()">🫗 Learning Funnel</div>
+    <div class="an-tab" onclick="switchAnTab('funnel', this); loadFunnel(); loadOtpFunnel()">🫗 Learning Funnel</div>
     <div class="an-tab" onclick="switchAnTab('location', this)">📍 Location & Infra</div>
     <div class="an-tab" onclick="switchAnTab('predictive', this)">💡 Predictive & Deep-Tech</div>
     <div class="an-tab" onclick="switchAnTab('rawdata', this)">🗄️ Raw Data View</div>
@@ -1593,6 +1596,17 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
           <tr><td colspan="9" style="text-align:center;color:var(--text2);padding:16px">Open this tab to load.</td></tr>
         </tbody></table>
       </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+        <div><div class="card-title">📱 Sign-in funnel (OTP)</div>
+          <div class="card-sub" id="otp-funnel-sub">Anonymous counts sent by the app at each sign-in step.</div></div>
+        <select class="sel" id="otp-funnel-days" onchange="loadOtpFunnel()" style="width:140px">
+          <option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option>
+        </select>
+      </div>
+      <table class="tbl" style="margin-top:10px"><thead><tr><th>Step</th><th>Count</th><th>Detail</th></tr></thead>
+        <tbody id="otp-funnel-body"><tr><td colspan="3" style="text-align:center;color:var(--text2);padding:14px">Open this tab to load.</td></tr></tbody></table>
     </div>
   </div>
 
@@ -1713,6 +1727,11 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
     <div class="filter-group"><label class="lbl">Language</label>
       <select class="sel" id="qa-language"><option value="">All Languages</option></select>
     </div>
+    <div class="filter-group"><label class="lbl">Numbers</label>
+      <select class="sel" id="qa-source" title="Full = every attempt, from the last 🔄 Refresh">
+        <option value="full" selected>Full (last Refresh)</option><option value="live">Live (latest 2,000)</option>
+      </select>
+    </div>
     <div class="filter-group"><label class="lbl">Period</label>
       <select class="sel" id="qa-days">
         <option value="7">Last 7 Days</option><option value="30" selected>Last 30 Days</option>
@@ -1723,6 +1742,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
       <button class="btn btn-p btn-sm" onclick="loadQuizAnalytics()">🔍 Apply</button>
       <button class="btn btn-g btn-sm" onclick="exportQuizAnalytics('xlsx')" title="Uses the filters above">⬇️ Excel</button>
       <button class="btn btn-g btn-sm" onclick="exportQuizAnalytics('csv')" title="Uses the filters above">⬇️ CSV</button>
+      <button class="btn btn-g btn-sm" onclick="printQuizAnalyticsPdf()" title="What is shown, as a PDF — Print → Save as PDF">🖨️ PDF</button>
     </div>
   </div>
 
@@ -1762,6 +1782,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
   <div class="data-table-wrap">
     <div class="card-title" style="margin-bottom:4px">Top Quizzes by Engagement</div>
     <div class="card-sub" id="qa-filter-label">Showing all quizzes · Last 30 days</div>
+    <div class="card-sub" id="qa-source-note" style="color:var(--accent3)"></div>
     <table class="tbl">
       <thead>
         <tr><th>Quiz Title</th><th>Class</th><th>Subject</th><th>Topic</th><th>Language</th>
@@ -1770,6 +1791,16 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
       <tbody id="qa-top-table-body">
         <tr><td colspan="9" style="text-align:center;color:var(--text2);padding:20px">Apply filters to load data</td></tr>
       </tbody>
+    </table>
+  </div>
+
+  <!-- Hardest questions (full numbers, after 🔄 Refresh) -->
+  <div class="data-table-wrap" style="margin-top:20px">
+    <div class="card-title" style="margin-bottom:4px">🧩 Hardest Questions</div>
+    <div class="card-sub">Highest % answered wrong (at least 5 answers). State, Class and Subject filters apply; all languages counted together.</div>
+    <table class="tbl">
+      <thead><tr><th>#</th><th>Quiz</th><th>Class</th><th>Subject</th><th>Question</th><th>Answers</th><th>% Wrong</th></tr></thead>
+      <tbody id="qa-hardest-body"><tr><td colspan="7" style="text-align:center;color:var(--text2);padding:14px">Apply filters to load data</td></tr></tbody>
     </table>
   </div>
 
@@ -3797,9 +3828,9 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 <!-- ═══════════════════════════════════════════════════════════════════════════
      QUIZ MANAGER & INDIA LOCATIONS — Full JavaScript
 ═══════════════════════════════════════════════════════════════════════════ -->
-<script src="/js/quizzes.js?v=6"></script>
+<script src="/js/quizzes.js?v=7"></script>
 
-<script src="/js/curriculum.js?v=2"></script>
+<script src="/js/curriculum.js?v=3"></script>
 
 
 <!-- ══════════ ICON LIBRARY MODAL (fixed) ══════════ -->
@@ -4071,6 +4102,7 @@ body.theme-deepvoid .tn.on   { background: rgba(224,64,251,.15); border-color: r
   
 <script src="/api-client.js?v=2" defer></script>
 <script src="/ads-compliance.js?v=3"></script>
+<script src="/js/report-pdf.js?v=1"></script>
 <script src="/legal-policies.js?v=3"></script>
 
 <script src="/js/users.js?v=1"></script>

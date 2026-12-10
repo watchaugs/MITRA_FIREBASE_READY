@@ -11,7 +11,7 @@ const { authenticate, requirePerm } = require('../middleware/auth');
 // Student/teacher app tokens pass authenticate(); block them from staff-only routes.
 const { staffOnly, OUT_OF_STATE } = require('../lib/http');
 const { visibleInState, parseTargetStates, canTouchTargets, scopedTargets, guardTargets, scopeState } = require('../lib/stateScope');
-const { toName, sameState, unknownStates, UNKNOWN_STATE_MSG } = require('../lib/states');
+const { toName, toCode, sameState, unknownStates, UNKNOWN_STATE_MSG } = require('../lib/states');
 const { isAppCaller, isReleased, cleanRelease, mergeStateRelease } = require('../lib/release');
 const { stateScope, studentState, allowedQuizzes } = require('../lib/contentScope');
 const { stripFields } = require('../lib/writeGuard');
@@ -54,6 +54,40 @@ async function _applyToSet(db, id, upd) {
   const waiting = _setUpdate(batch, docs, upd);
   await batch.commit();
   return { copies: docs.length, waiting_for_review: waiting };
+}
+
+// ── Stored version numbers (the vN in State_LANG_Class_Subject_Topic_vN) ──────
+// Given once per state + class + subject + topic, in the order quizzes are
+// made, shared by every language of a quiz, and never handed out again: one
+// counter per key in quiz_version_counters. Kept on the quiz as
+// version_no: { '<state>|<class>|<subject>|<topic>': n } ('*' = all states).
+const _vClass = (v) => { const s = String(v || '').trim().toLowerCase(); const m = s.match(/\d+/); return m ? m[0] : s; };
+const _vLc = (v) => String(v || '').trim().toLowerCase();
+function _versionKeys(q) {
+  const states = Array.isArray(q.target_states) && q.target_states.length ? q.target_states : ['*'];
+  return states.map(st => [st, _vClass(q.class_name), _vLc(q.subject), _vLc(q.topic)].join('|'));
+}
+async function _nextVersion(db, key) {
+  const ref = db.collection('quiz_version_counters').doc(encodeURIComponent(key).slice(0, 1400));
+  return db.runTransaction(async (tx) => {
+    const s = await tx.get(ref);
+    const n = s.exists ? (Number(s.data().next) || 1) : 1;
+    tx.set(ref, { key, next: n + 1, updated_at: new Date() });
+    return n;
+  });
+}
+// Fills every missing key of quiz `q`; a number another language copy already
+// holds for that key is reused. Returns the whole map, or null if none missing.
+async function _versionsFor(db, q, siblings = []) {
+  const have = { ...(q.version_no || {}) };
+  let changed = false;
+  for (const k of _versionKeys(q)) {
+    if (have[k]) continue;
+    const sib = siblings.find(s => s && s.version_no && s.version_no[k]);
+    have[k] = sib ? sib.version_no[k] : await _nextVersion(db, k);
+    changed = true;
+  }
+  return changed ? have : null;
 }
 const log = require('../lib/logger');
 const bhashini = require('../lib/bhashini');
@@ -195,10 +229,25 @@ router.get('/', async (req, res) => {
     // Was .limit(50) over every quiz: once there were more than 50, the rest
     // never reached the app or the Curriculum Map. Students only need live ones.
     const base = db.collection('quizzes');
-    const snap = await (isAppCaller(req)
-      ? base.where('status', 'in', [...LIVE_STATUSES]).limit(1000)
-      : base.limit(1000)).get();
-    let rows = snap.docs.map(d => {
+    const st = String(req.query.state || '').trim();
+    let docs;
+    if (isAppCaller(req)) {
+      docs = (await base.where('status', 'in', [...LIVE_STATUSES]).limit(1000).get()).docs;
+    } else if (st && st !== 'ALL') {
+      // Dashboard, state first: that state's quizzes plus the all-states ones
+      // ('*' = all-states only) — not the whole collection.
+      const reads = [base.where('target_states', '==', []).limit(3000).get()];
+      if (st !== '*') {
+        const forms = [...new Set([toCode(st), toName(st), st].filter(Boolean))].slice(0, 30);
+        reads.push(base.where('target_states', 'array-contains-any', forms).limit(3000).get());
+      }
+      const seen = new Set();
+      docs = [];
+      (await Promise.all(reads)).forEach(s => s.docs.forEach(d => { if (!seen.has(d.id)) { seen.add(d.id); docs.push(d); } }));
+    } else {
+      docs = (await base.limit(st === 'ALL' ? 5000 : 1000).get()).docs; // 'ALL' = everything (slow)
+    }
+    let rows = docs.map(d => {
       const q = { id: d.id, ...d.data() };
       if (q.language) q.language = _langCode(q.language); // older quizzes say "English"
       return q;
@@ -212,7 +261,7 @@ router.get('/', async (req, res) => {
       const scope = await stateScope(db, studentState(req, req.query.state));
       rows = allowedQuizzes(rows.filter(q => !_needsReview(q)), scope, LIVE_STATUSES).map(q => ({ ...q, status: 'live' }));
     } else {
-      rows = visibleInState(rows, req.query.state); // geofence: national + requested state
+      if (st !== '*' && st !== 'ALL') rows = visibleInState(rows, req.query.state); // geofence: national + requested state
     }
     return res.json({ data: rows, total: rows.length });
   } catch (err) {
@@ -234,11 +283,55 @@ async function appMayOpenQuiz(db, req, q) {
   return allowedQuizzes(rows, scope, LIVE_STATUSES).some(r => r.id === q.id);
 }
 
+// GET /stats — the Quiz Manager tiles, counted by Firestore (no list read).
+router.get('/stats', staffOnly, async (req, res) => {
+  try {
+    const db = getFirestore();
+    const base = db.collection('quizzes');
+    const n = async (q) => (await q.count().get()).data().count;
+    const [total, live, scheduled] = await Promise.all([
+      n(base), n(base.where('status', 'in', [...LIVE_STATUSES])), n(base.where('status', '==', 'scheduled')),
+    ]);
+    let questions = null;
+    try {
+      const { AggregateField } = require('firebase-admin/firestore');
+      questions = (await base.aggregate({ q: AggregateField.sum('question_count') }).get()).data().q;
+    } catch (_) { /* sum not available: the tile shows — */ }
+    res.json({ total, live, scheduled, questions });
+  } catch (err) {
+    log.error({ err: err.message }, 'quiz stats failed');
+    res.status(500).json({ error: 'Could not count quizzes' });
+  }
+});
+
+// POST /versions/backfill — gives every quiz without a stored number one, in
+// the order the quizzes were made (each language copy shares its quiz's).
+router.post('/versions/backfill', requirePerm('perm_edit_curriculum'), caught(async (req, res) => {
+  if (scopeState(req) !== null) return res.status(403).json({ error: 'National staff only' });
+  const db = getFirestore();
+  const snap = await db.collection('quizzes').limit(5000).get();
+  const all = snap.docs.map(d => ({ id: d.id, ref: d.ref, ...d.data() }));
+  const sets = new Map();
+  all.forEach(q => { const k = q.translation_group || q.id; if (!sets.has(k)) sets.set(k, []); sets.get(k).push(q); });
+  const t = (v) => (v && typeof v.toDate === 'function' ? v.toDate().getTime() : (v ? (Date.parse(v) || 0) : 0));
+  const first = (copies) => Math.min(...copies.map(q => t(q.created_at)));
+  const order = [...sets.values()].sort((a, b) => first(a) - first(b));
+  let numbered = 0;
+  for (const copies of order) {
+    for (const q of copies) {
+      const v = await _versionsFor(db, q, copies.filter(c => c !== q));
+      if (v) { q.version_no = v; await q.ref.update({ version_no: v }); numbered++; }
+    }
+  }
+  await db.collection('audit_log').add({ action: 'quiz_versions_backfilled', actor: req.user.id, detail: { numbered }, created_at: new Date() });
+  res.json({ success: true, numbered, quizzes: all.length });
+}));
+
 router.get('/:id', async (req, res, next) => {
   // '/:id' is declared before '/analytics', '/template' and '/pack', so Express
   // sent those requests here and answered 404 "Quiz not found". Hand them on.
   if (req.params.id === 'analytics' || req.params.id === 'template' ||
-      req.params.id === 'pack') return next();
+      req.params.id === 'pack' || req.params.id === 'stats') return next();
   try {
     const db  = getFirestore();
     const doc = await db.collection('quizzes').doc(req.params.id).get();
@@ -377,7 +470,10 @@ router.post('/', requirePerm('perm_edit_curriculum'), async (req, res) => {
     if (release) fields.release = cleanRelease(release);
     const badStates = unknownStates(parseTargetStates(fields.target_states));
     if (badStates.length) return res.status(400).json({ error: UNKNOWN_STATE_MSG(badStates) });
-    await db.collection('quizzes').doc(id).set({ ...fields, target_states: parseTargetStates(fields.target_states), created_by: req.user.id, created_at: new Date(), status, question_count: 0 });
+    const newDoc = { ...fields, target_states: parseTargetStates(fields.target_states), created_by: req.user.id, created_at: new Date(), status, question_count: 0 };
+    const ver = await _versionsFor(db, newDoc);
+    if (ver) newDoc.version_no = ver;
+    await db.collection('quizzes').doc(id).set(newDoc);
     res.status(201).json({ id, ...fields, status });
   } catch { res.status(500).json({ error: 'Failed to create quiz' }); }
 });
@@ -419,6 +515,14 @@ router.put('/:id', requirePerm('perm_edit_curriculum'), async (req, res) => {
     if (badEdit.length) return res.status(400).json({ error: UNKNOWN_STATE_MSG(badEdit) });
     if (safe.title_en) safe.title_en_source = 'manual';
     await db.collection('quizzes').doc(req.params.id).update({ ...safe, updated_at: new Date() });
+    if (['class_name', 'subject', 'topic', 'target_states'].some(k => k in safe)) {
+      const docs = await _setDocs(db, req.params.id);
+      const me = docs.find(d => d.id === req.params.id);
+      if (me) {
+        const v = await _versionsFor(db, me.data(), docs.filter(d => d.id !== req.params.id).map(d => d.data()));
+        if (v) await me.ref.update({ version_no: v });
+      }
+    }
     // An English quiz renamed → its translations show the new English title.
     if (safe.title) {
       const cur = (await db.collection('quizzes').doc(req.params.id).get()).data() || {};
@@ -769,6 +873,7 @@ router.post('/bulk-upload-grouped', requirePerm('perm_edit_curriculum'), caught(
       target_states: parseTargetStates(targetStates),
       status: 'draft', question_count: g.questions.length,
       created_by: req.user.id, created_at: new Date(),
+      version_no: await _versionsFor(db, { class_name: g.class_name, subject: g.subject, topic: g.topic, target_states: parseTargetStates(targetStates) }),
     });
     const batch = db.batch();
     g.questions.forEach((q, i) => {
@@ -903,6 +1008,9 @@ router.post('/:id/translate', requirePerm('perm_edit_curriculum'), caught(async 
   // English title + English text of every question (for the reviewer).
   const en = await _englishTitle(db, quiz, groupId);
   if (en.title_en && quiz.title_en !== en.title_en) await srcRef.update(en);
+  // Every language shares the quiz's version number.
+  const srcVer = await _versionsFor(db, quiz);
+  if (srcVer) { quiz.version_no = srcVer; await srcRef.update({ version_no: srcVer }); }
   const enRefs = await _englishRefs(db, qDocs, srcCode, groupId);
 
   const created = [], failed = [];
@@ -930,6 +1038,7 @@ router.post('/:id/translate', requirePerm('perm_edit_curriculum'), caught(async 
         language:   tgt,
         target_states: quiz.target_states || [],
         translation_group: groupId,
+        version_no: quiz.version_no || null,
         translated_from: req.params.id,
         machine_translated: true,
         status: 'submitted',            // per-language review gate
@@ -1043,8 +1152,87 @@ router.get('/template', requirePerm('perm_edit_curriculum'), async (req, res) =>
 });
 
 // ── Change #31: Quiz analytics KPIs + top quizzes table ──────────────────────
+// Full numbers saved by 🔄 Refresh (lib/quiz_rollup.js): same shape as the
+// live view, plus `hardest`. Unique students only for State + Period filters.
+async function fullAnalytics(db, q) {
+  const col = db.collection('analytics_quiz');
+  const meta = await col.doc('meta').get();
+  if (!meta.exists) return null;
+  const m = meta.data();
+  const [chunks, hardDoc, qs] = await Promise.all([
+    Promise.all(Array.from({ length: Number(m.chunks) || 0 }, (_, i) => col.doc('rows_' + i).get())),
+    col.doc('hard').get(),
+    db.collection('quizzes').limit(5000).get(),
+  ]);
+  const quizzes = {};
+  qs.forEach(d => { quizzes[d.id] = { id: d.id, ...d.data() }; });
+  const lc = (v) => String(v || '').trim().toLowerCase();
+  const days = parseInt(q.days, 10) || 0;
+  const since = days ? new Date(Date.now() - days * 86400000).toISOString().slice(0, 10) : '';
+  const rows = [].concat(...chunks.map(c => (c.exists && c.data().rows) || [])).filter(r =>
+    (!since || r.day >= since) &&
+    (!q.state || sameState(r.s, q.state)) &&
+    (!q.district || lc(r.d) === lc(q.district)) &&
+    (!q.class_name || _vClass(r.c) === _vClass(q.class_name)) &&
+    (!q.subject || lc(r.sub) === lc(q.subject)) &&
+    (!q.language || lc(r.l) === lc(q.language)));
+  const sum = (a, f) => a.reduce((s, r) => s + (Number(f(r)) || 0), 0);
+  const total_attempts = sum(rows, r => r.n);
+  const avg_score_pct = total_attempts ? round1((sum(rows, r => r.sum) / total_attempts) * 100) : 0;
+  // Unique students can't be added across rows: only State + one of the saved periods.
+  const onlyStateDays = !q.district && !q.class_name && !q.subject && !q.language && (!days || [7, 30, 90, 180].includes(days));
+  const stName = q.state ? (toName(q.state) || q.state) : '';
+  const st = (m.students || {})[stName] || null;
+  const unique_students = onlyStateDays && st ? (st[String(days || 'all')] || 0) : null;
+  const liveQuizzes = new Set(Object.values(quizzes).filter(x => LIVE_STATUSES.has(x.status)).map(x => x.translation_group || x.id)).size;
+  const completion_rate = unique_students && liveQuizzes
+    ? round1(Math.min(100, (total_attempts / (liveQuizzes * unique_students)) * 100)) : null;
+  const labels = ['0–25%', '25–50%', '50–75%', '75–100%'];
+  const score_distribution = total_attempts ? labels.map((bucket, i) => ({ bucket, count: sum(rows, r => (r.b || [])[i]) })) : [];
+  const by = (key, name) => {
+    const g = {};
+    rows.forEach(r => { const k = r[key]; if (!k) return; const x = g[k] || (g[k] = { n: 0, sum: 0, p: 0 }); x.n += r.n; x.sum += r.sum; x.p += r.p; });
+    return Object.entries(g).map(([k, x]) => ({ [name]: k, attempts: x.n, avg_score: round1((x.sum / x.n) * 100), pass_rate: round1((x.p / x.n) * 100) }))
+      .sort((a, b) => b.attempts - a.attempts);
+  };
+  const per = {};
+  rows.forEach(r => { const x = per[r.q] || (per[r.q] = { n: 0, sum: 0, langs: {} }); x.n += r.n; x.sum += r.sum; if (r.l) x.langs[r.l] = (x.langs[r.l] || 0) + r.n; });
+  const top_quizzes = Object.entries(per).map(([quiz_id, x]) => {
+    const qq = quizzes[quiz_id] || {};
+    const langs = Object.entries(x.langs).sort((a, b) => b[1] - a[1]);
+    return { quiz_id, title: qq.title || quiz_id, title_en: qq.title_en || null, class_name: qq.class_name || null, subject: qq.subject || null,
+             topic: qq.topic || null, language: langs.map(([l]) => l).join(', ') || qq.language || null, status: qq.status || null,
+             by_language: langs.map(([language, attempts]) => ({ language, attempts })),
+             attempts: x.n, avg_score_pct: round1((x.sum / x.n) * 100), completion_rate: null };
+  }).sort((a, b) => b.attempts - a.attempts).slice(0, 10);
+  // Hardest questions: State / Class / Subject filters apply.
+  const hm = new Map();
+  ((hardDoc.exists && hardDoc.data().rows) || []).forEach(h => {
+    if (q.state && !sameState(h.s, q.state)) return;
+    if (q.class_name && _vClass(h.c) !== _vClass(q.class_name)) return;
+    if (q.subject && lc(h.sub) !== lc(q.subject)) return;
+    const k = h.q + '\u0001' + h.qid;
+    const x = hm.get(k) || { ...h, n: 0, w: 0 };
+    x.n += h.n; x.w += h.w; hm.set(k, x);
+  });
+  const hardest = [...hm.values()].filter(h => h.n >= 5)
+    .sort((a, b) => (b.w / b.n) - (a.w / a.n) || b.n - a.n).slice(0, 20)
+    .map(h => ({ quiz_id: h.q, title: h.title, class_name: h.c, subject: h.sub, question: h.qid, text: h.t, answers: h.n, wrong_pct: round1((h.w / h.n) * 100) }));
+  return {
+    source: 'full', refreshed_at: m.refreshed_at,
+    kpi: { total_attempts, unique_students, avg_score_pct, completion_rate },
+    score_distribution, by_subject: by('sub', 'subject'), by_class: by('c', 'class_name'), by_state: by('s', 'state'),
+    top_quizzes, hardest,
+  };
+}
+
 router.get('/analytics', staffOnly, async (req, res) => {
   try {
+    if (req.query.source === 'full') {
+      const full = await fullAnalytics(getFirestore(), req.query);
+      if (full) return res.json(full);
+      // Not refreshed yet: fall through to the live view.
+    }
     // Filters from the dashboard: state, district, class_name, subject, language, days
     const { rows, quizzes } = await loadAttempts(getFirestore(), req.query);
     const total_attempts  = rows.length;

@@ -2131,6 +2131,35 @@ async function scheduleArAsset(id) {
 }
 
 // Learning funnel loader — started → watched → attempted → mastered, per module.
+// Sign-in (OTP) funnel: anonymous daily counts sent by the app.
+async function loadOtpFunnel() {
+  const box = document.getElementById('otp-funnel-body');
+  if (!box) return;
+  const days = document.getElementById('otp-funnel-days')?.value || 30;
+  const d = await safeFetch('/api/analytics/otp-funnel?days=' + days, { silent: true });
+  if (!d) { box.innerHTML = '<tr><td colspan="3" style="text-align:center;color:#fca5a5;padding:14px">Could not load</td></tr>'; return; }
+  const t = d.totals || {};
+  const sumOf = (p) => Object.entries(t).filter(([k]) => k === p || k.startsWith(p + '__')).reduce((s, [, v]) => s + v, 0);
+  const reasons = (p) => Object.entries(t).filter(([k]) => k.startsWith(p + '__'))
+    .map(([k, v]) => `${k.slice(p.length + 2).replace(/_/g, ' ')} ${v.toLocaleString('en-IN')}`).join(' · ');
+  const req = sumOf('code_requested') + sumOf('code_resent');
+  const rows = [
+    ['📲 Code requested', sumOf('code_requested'), 'Resent: ' + sumOf('code_resent').toLocaleString('en-IN')],
+    ['✉️ Code sent', sumOf('code_sent'), ''],
+    ['⚠️ Sending failed', sumOf('send_failed'), reasons('send_failed')],
+    ['✅ Auto-read allowed', sumOf('autoread_allowed'), 'Tapped "Allow" on the SMS pop-up'],
+    ['🚫 Auto-read gave no code', sumOf('autoread_no_code'), 'Pop-up denied or timed out'],
+    ['📋 Code pasted', sumOf('code_pasted'), 'Copied from the SMS app'],
+    ['⌨️ Code typed', sumOf('code_typed'), 'Entered by hand'],
+    ['🎉 Verified', sumOf('verified'), reasons('verified')],
+    ['❌ Verification failed', sumOf('verify_failed'), reasons('verify_failed')],
+  ];
+  const pct = (n) => (req ? Math.round((n / req) * 1000) / 10 + '%' : '—');
+  box.innerHTML = rows.map(([label, n, note]) => `<tr><td>${label}</td><td><strong>${n.toLocaleString('en-IN')}</strong> <span style="color:var(--text3);font-size:11px">${pct(n)}</span></td><td style="font-size:11px;color:var(--text2)">${escHtml(note || '')}</td></tr>`).join('');
+  const sub = document.getElementById('otp-funnel-sub');
+  if (sub) sub.textContent = `Since ${d.since} · % of codes requested (incl. resends) · anonymous counts, no phone numbers`;
+}
+
 async function loadFunnel() {
   const body = document.getElementById('funnel-body');
   const totalsEl = document.getElementById('funnel-totals');

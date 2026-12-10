@@ -208,11 +208,18 @@ router.post('/refresh', requirePerm('perm_view_analytics'), async (req, res) => 
     const db = require('../lib/firebase').getFirestore();
     await db.collection('analytics_cache').doc('latest').set(clean);
 
+    // Full quiz numbers (no 2,000 cap), active students, hardest questions.
+    let quizRollup = null, quizRollupError = null;
+    try { quizRollup = await require('../lib/quiz_rollup').buildQuizRollup(db); }
+    catch (e) { quizRollupError = String(e.message || e); }
+
     // Also precompute the per-scope summary-report docs (for the 📑 button).
     let reportScopes = 0;
-    try { reportScopes = await buildReportScopes(db); } catch (_) { /* best-effort */ }
+    try { reportScopes = await buildReportScopes(db, quizRollup ? quizRollup.hardRows : []); } catch (_) { /* best-effort */ }
 
-    res.json({ ok: true, refreshed_at: clean.refreshed_at, report_scopes: reportScopes });
+    res.json({ ok: true, refreshed_at: clean.refreshed_at, report_scopes: reportScopes,
+      quiz_rows: quizRollup ? quizRollup.rows : null, hard_questions: quizRollup ? quizRollup.hard : null,
+      ...(quizRollupError ? { quiz_rollup_error: quizRollupError } : {}) });
   } catch (err) {
     res.status(500).json({ ok: false, error: String(err.message || err) });
   }
@@ -236,9 +243,9 @@ function monthNameFrom(iso) {
   try { return new Date(iso).toLocaleString('en-US', { month: 'long', year: 'numeric' }); }
   catch (_) { return ''; }
 }
-async function buildReportScopes(db) {
+async function buildReportScopes(db, hard = []) {
   const rb = require('../lib/report_builder');
-  const joins = { status: {}, bloom: {}, board: {}, qcount: {}, curriculum: [], aspirational: ASPIRATIONAL_DISTRICTS };
+  const joins = { status: {}, bloom: {}, board: {}, qcount: {}, curriculum: [], aspirational: ASPIRATIONAL_DISTRICTS, hard };
   try {
     const s = await db.collection('ar_assets').limit(3000).get();
     s.forEach(d => { const a = d.data(); const k = a.title || a.name || a.module_title; if (k) joins.status[k] = a.status || 'published'; });
@@ -721,6 +728,28 @@ router.get('/report', requirePerm('perm_export_data'), async (req, res) => {
   }
 });
 
+// GET /report.json?scope= — the same saved scope data as the Summary XLSX,
+// for the Monthly / Summary PDFs made in the browser. Same state rule.
+router.get('/report.json', requirePerm('perm_export_data'), async (req, res) => {
+  try {
+    let scope = (req.query.scope && String(req.query.scope).trim()) || 'All India';
+    const stateScope = actorStateScope(req);
+    if (stateScope !== '') {
+      if (!sameState(scope, stateScope) && scope !== 'All India') {
+        return res.status(403).json({ error: 'You may only export reports for your own state.' });
+      }
+      scope = stateScope;
+    }
+    if (scope !== 'All India') scope = toName(scope) || scope;
+    const db = require('../lib/firebase').getFirestore();
+    const doc = await db.collection('analytics_cache').doc('scope__' + slugScope(scope)).get();
+    const payload = doc.exists ? doc.data() : null;
+    res.json({ scope, generated: (payload && payload.generated) || null, data: (payload && payload.data) || {} });
+  } catch (err) {
+    res.status(500).json({ error: 'Report failed' });
+  }
+});
+
 // ── Export — raw rows straight from BigQuery (manual admin action) ────────────
 router.get('/export', requirePerm('perm_export_data'), async (req, res) => {
   try {
@@ -856,6 +885,28 @@ async function buildFunnelFromBQ() {
   }, { started: 0, watched: 0, attempted: 0, mastered: 0 });
   return { totals, modules, mastery_pct: masteryPct, generated_at: new Date().toISOString() };
 }
+
+// GET /otp-funnel?days=30 — anonymous sign-in step totals (Firestore, one
+// small doc per day; see routes/public_contact.js).
+router.get('/otp-funnel', requirePerm('perm_view_analytics'), async (req, res) => {
+  try {
+    const days = Math.min(365, Math.max(1, parseInt(req.query.days, 10) || 30));
+    const since = new Date(Date.now() + 330 * 60000 - (days - 1) * 86400000).toISOString().slice(0, 10);
+    const db = require('../lib/firebase').getFirestore();
+    const snap = await db.collection('otp_funnel').where('day', '>=', since).get();
+    const totals = {};
+    const by_day = [];
+    snap.forEach(d => {
+      const x = d.data();
+      by_day.push(x);
+      Object.entries(x).forEach(([k, v]) => { if (k !== 'day') totals[k] = (totals[k] || 0) + (Number(v) || 0); });
+    });
+    by_day.sort((a, b) => String(a.day).localeCompare(String(b.day)));
+    res.json({ days, since, totals, by_day });
+  } catch (err) {
+    res.status(500).json({ error: 'Could not load the sign-in funnel' });
+  }
+});
 
 router.get('/funnel', requirePerm('perm_view_analytics'), async (req, res) => {
   const snap = await readSnapshot();

@@ -206,22 +206,15 @@ function quizReviewBadge(q) {
 
 async function loadQuizManagerStats() {
   try {
-    const res = await fetch('/api/quiz?limit=1000', { headers: authHeaders() });
+    const res = await fetch('/api/quiz/stats', { headers: authHeaders() });
     if (!res.ok) { useQuizFallbackStats(); return; }
-    const data = await res.json();
-    const quizzes = data.data || [];
-    document.getElementById('qm-total').textContent = quizzes.length;
-    document.getElementById('qm-live').textContent  = quizzes.filter(q => q.status === 'live').length;
-    document.getElementById('qm-sched').textContent = quizzes.filter(q => q.status === 'scheduled').length;
-    const totalQ = quizzes.reduce((sum,q) => sum + (parseInt(q.question_count)||0), 0);
-    document.getElementById('qm-questions').textContent = totalQ.toLocaleString('en-IN');
-
-    // Populate publish quiz select
-    const sel = document.getElementById('qm-pub-quiz');
-    while (sel.options.length > 1) sel.remove(1);
-    quizzes.filter(q => ['draft','scheduled','paused'].includes(q.status)).forEach(q => {
-      sel.add(new Option(`${quizTitle(q)} (${q.status})`, q.id));
-    });
+    const s = await res.json();
+    const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString('en-IN'));
+    document.getElementById('qm-total').textContent = fmt(s.total);
+    document.getElementById('qm-live').textContent  = fmt(s.live);
+    document.getElementById('qm-sched').textContent = fmt(s.scheduled);
+    document.getElementById('qm-questions').textContent = fmt(s.questions);
+    // The "publish" box lists the state loaded in the Master list.
   } catch(e) { useQuizFallbackStats(); }
 }
 
@@ -345,22 +338,31 @@ async function loadQuizList() {
   if (!tbody) return;
   tbody.innerHTML = '<tr><td colspan="12" style="text-align:center;color:var(--text2);padding:20px">Loading...</td></tr>';
 
-  const statusFilter = document.getElementById('qlist-status-filter')?.value || '';
-  const url = `/api/quiz?limit=200${statusFilter ? '&status='+statusFilter : ''}`;
+  _qtFillStates();
+  // State first: nothing loads until a state is picked (only that state's
+  // quizzes and the all-states ones are read, not the whole collection).
+  const st = document.getElementById('qf-state')?.value || '';
+  if (!st) {
+    window._quizAll = []; window._quizRows = {};
+    tbody.innerHTML = '<tr><td colspan="12" style="text-align:center;color:var(--text2);padding:20px">🗺️ Pick a state above to load its quizzes</td></tr>';
+    return;
+  }
+  const url = `/api/quiz?state=${encodeURIComponent(st)}`;
 
   try {
     const res = await fetch(url, { headers: authHeaders() });
     if (!res.ok) throw new Error('API error');
     const data = await res.json();
     const quizzes = data.data || [];
-    
-    if (!quizzes.length) {
-      tbody.innerHTML = '<tr><td colspan="12" style="text-align:center;color:var(--text2);padding:20px">No quizzes found</td></tr>';
-      return;
-    }
-    
     window._quizRows = Object.fromEntries(quizzes.map(q => [q.id, q]));
     window._quizAll = quizzes;
+    _qtFillPublishSelect(quizzes);
+    _qtNumberingHint(quizzes);
+    
+    if (!quizzes.length) {
+      tbody.innerHTML = '<tr><td colspan="12" style="text-align:center;color:var(--text2);padding:20px">No quizzes for this state yet</td></tr>';
+      return;
+    }
     renderQuizTree(); // State › Class › Subject › Topic, with the filters above
     
   } catch(e) {
@@ -384,25 +386,48 @@ function _qtStates(q) { return Array.isArray(q.target_states) && q.target_states
 function _qtSet(q) { return q.translation_group || q.id; }
 function _qtPart(v) { return String(v || '').trim().replace(/[_\s]+/g, '-') || 'NA'; }
 function _qtStateLabel(st) { return st ? _stateName(st) : 'All states (national)'; }
-// Version per state / class / subject / topic, counted on every quiz so a
-// filter never changes a name.
-function _qtVersions(all) {
-  const first = {}, groups = {};
-  all.forEach(q => { const k = _qtSet(q), t = _qtTime(q.created_at); if (!(k in first) || t < first[k]) first[k] = t; });
-  all.forEach(q => _qtStates(q).forEach(st => {
-    const g = [st, _clsKey(q.class_name), String(q.subject || '').toLowerCase(), String(q.topic || '').toLowerCase()].join('|');
-    (groups[g] = groups[g] || new Set()).add(_qtSet(q));
-  }));
-  const ver = {};
-  Object.entries(groups).forEach(([g, set]) => [...set]
-    .sort((a, b) => (first[a] - first[b]) || String(a).localeCompare(String(b)))
-    .forEach((k, i) => { ver[g + '|' + k] = i + 1; }));
-  return (q, st) => ver[[st, _clsKey(q.class_name), String(q.subject || '').toLowerCase(), String(q.topic || '').toLowerCase(), _qtSet(q)].join('|')] || 1;
+// Version number stored on the quiz by the server (given once, never reused).
+// Key: '<state code or *>|<class>|<subject>|<topic>'. Not numbered yet → '?'.
+function _qtVerKey(q, st) {
+  const lc = (v) => String(v || '').trim().toLowerCase();
+  return [st || '*', _clsKey(q.class_name), lc(q.subject), lc(q.topic)].join('|');
+}
+function _qtVersions() {
+  return (q, st) => (q.version_no && q.version_no[_qtVerKey(q, st)]) || null;
 }
 function quizCodeName(q, st, verOf) {
   const state = st ? _qtPart(_stateName(st)) : 'AllStates';
   return [state, (langCode(q.language) || 'NA').toUpperCase(), _qtPart(_clsKey(q.class_name)),
-          _qtPart(q.subject), _qtPart(q.topic), 'v' + verOf(q, st)].join('_');
+          _qtPart(q.subject), _qtPart(q.topic), 'v' + (verOf(q, st) || '?')].join('_');
+}
+// States to pick from (the one list), plus all-states-only and everything.
+function _qtFillStates() {
+  const el = document.getElementById('qf-state');
+  if (!el || el.dataset.filled) return;
+  el.innerHTML = '<option value="">— Pick a state —</option><option value="*">All states (national) only</option>'
+    + INDIA_STATES.map(s => `<option value="${escHtml(s.code)}">${escHtml(s.name)}</option>`).join('')
+    + '<option value="ALL">Everything (slow)</option>';
+  el.dataset.filled = '1';
+}
+// "Publish a quiz" box: the loaded state's drafts / paused / scheduled.
+function _qtFillPublishSelect(quizzes) {
+  const sel = document.getElementById('qm-pub-quiz');
+  if (!sel) return;
+  while (sel.options.length > 1) sel.remove(1);
+  quizzes.filter(q => ['draft', 'scheduled', 'paused'].includes(q.status))
+    .forEach(q => sel.add(new Option(`${quizTitle(q)} (${q.status})`, q.id)));
+}
+// Quizzes made before numbering show v?: offer to number them once.
+function _qtNumberingHint(quizzes) {
+  const btn = document.getElementById('qt-number-btn');
+  if (!btn) return;
+  const missing = quizzes.filter(q => _qtStates(q).some(st => !(q.version_no && q.version_no[_qtVerKey(q, st)]))).length;
+  btn.style.display = missing ? '' : 'none';
+  btn.textContent = `🔢 Number ${missing} quiz${missing === 1 ? '' : 'zes'}`;
+}
+async function qtBackfillVersions() {
+  const d = await safeFetch('/api/quiz/versions/backfill', { method: 'POST', body: '{}' });
+  if (d && d.success) { showToast(`🔢 ${d.numbered} quiz${d.numbered === 1 ? '' : 'zes'} numbered`); loadQuizList(); }
 }
 // Dropdowns hold what exists; a choice already made is kept.
 function _qtFillFilters(all) {
@@ -413,15 +438,13 @@ function _qtFillFilters(all) {
     if (vals.includes(cur)) el.value = cur;
   };
   const uniq = (a) => [...new Set(a.filter(x => x !== undefined && x !== null))];
-  const states = uniq(all.flatMap(_qtStates)).sort((a, b) => (a === '') - (b === '') || _qtStateLabel(a).localeCompare(_qtStateLabel(b)));
-  fill('qf-state', states.map(s => s || '*'), 'Any state', s => s === '*' ? 'All states (national)' : _stateName(s));
   fill('qf-lang', uniq(all.map(q => langCode(q.language)).filter(Boolean)).sort(), 'All languages', c => `${langLabel(c)} (${c.toUpperCase()})`);
   fill('qf-class', uniq(all.map(q => _clsKey(q.class_name)).filter(Boolean)).sort((a, b) => (parseInt(a) || 99) - (parseInt(b) || 99) || a.localeCompare(b)), 'All classes', c => /^\d+$/.test(c) ? 'Class ' + c : c);
   fill('qf-subject', uniq(all.map(q => q.subject).filter(Boolean)).sort(), 'All subjects');
   fill('qf-topic', uniq(all.map(q => q.topic).filter(Boolean)).sort(), 'All topics');
 }
 function qtClearFilters() {
-  ['qf-state', 'qf-lang', 'qf-class', 'qf-subject', 'qf-topic', 'quiz-search-filter'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  ['qf-lang', 'qf-class', 'qf-subject', 'qf-topic', 'quiz-search-filter'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
   renderQuizTree();
 }
 function qtExpandAll(open) {
@@ -450,10 +473,10 @@ function renderQuizTree() {
   const val = (id) => document.getElementById(id)?.value || '';
   const fSt = val('qf-state'), fLang = val('qf-lang'), fCls = val('qf-class'), fSub = val('qf-subject'), fTop = val('qf-topic');
   const term = val('quiz-search-filter').trim().toLowerCase();
-  const verOf = _qtVersions(all);
+  const verOf = _qtVersions();
   const items = [];
   _qlistFilter(all).forEach(q => _qtStates(q).forEach(st => {
-    if (fSt && (fSt === '*' ? st !== '' : st !== fSt)) return;
+    if (fSt && fSt !== 'ALL' && (fSt === '*' ? st !== '' : (st !== '' && !_sameStateUI(st, fSt)))) return;
     if (fLang && langCode(q.language) !== fLang) return;
     if (fCls && _clsKey(q.class_name) !== fCls) return;
     if (fSub && (q.subject || '') !== fSub) return;
@@ -504,7 +527,7 @@ function renderQuizTree() {
           node(kT, `${kS} ${kC} ${kSub}`, 3, '📄', top, mT);
           const anc = `${kS} ${kC} ${kSub} ${kT}`;
           [...mT.values()]
-            .sort((a, b) => verOf(a[0].q, a[0].st) - verOf(b[0].q, b[0].st))
+            .sort((a, b) => (verOf(a[0].q, a[0].st) || 9999) - (verOf(b[0].q, b[0].st) || 9999))
             .forEach(copies => copies
               // the quiz it was translated from first, then by language
               .sort((a, b) => (_qtSet(b.q) === b.q.id) - (_qtSet(a.q) === a.q.id) || langCode(a.q.language).localeCompare(langCode(b.q.language)))
@@ -1335,12 +1358,21 @@ async function loadQuizAnalytics() {
     if (subject) params.append('subject', subject);
     if (lang) params.append('language', lang);
 
+    const src = document.getElementById('qa-source')?.value || 'full';
+    if (src === 'full') params.append('source', 'full');
     const res = await fetch('/api/quiz/analytics?' + params, { headers: authHeaders() });
     if (!res.ok) throw new Error('Analytics API error');
     const data = await res.json();
+    window._qaLast = { data, label: labelEl ? labelEl.textContent : '' }; // for 🖨️ PDF
+    const srcEl = document.getElementById('qa-source-note');
+    if (srcEl) srcEl.textContent = data.source === 'full'
+      ? `Full numbers from the last 🔄 Refresh (${new Date(data.refreshed_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })})`
+        + (data.kpi && data.kpi.unique_students == null ? ' · Unique students and completion need only State and Period filters' : '')
+      : (src === 'full' ? 'Not refreshed yet — showing the latest 2,000 attempts' : 'Latest 2,000 attempts (live)');
     updateQuizKpis(data.kpi);
     renderQuizCharts(data);
     renderQuizTopTable(data.top_quizzes || []);
+    renderQuizHardest(data.hardest);
   } catch(e) {
     updateQuizKpis({ total_attempts: 0, unique_students: 0, avg_score_pct: 0, completion_rate: 0 });
     ['chart-quiz-score-dist','chart-quiz-by-subject','chart-quiz-by-class','chart-quiz-by-state'].forEach(id => _chartEmpty(id, 'Could not load quiz analytics.'));
@@ -1351,7 +1383,7 @@ async function loadQuizAnalytics() {
 
 function updateQuizKpis(kpi) {
   if (!kpi) return;
-  const n = v => v ? parseInt(v).toLocaleString('en-IN') : '—';
+  const n = v => (v == null ? '—' : parseInt(v).toLocaleString('en-IN'));
   document.getElementById('qa-total-attempts').textContent = n(kpi.total_attempts);
   document.getElementById('qa-unique-students').textContent = n(kpi.unique_students);
   document.getElementById('qa-avg-score').textContent = kpi.avg_score_pct ? kpi.avg_score_pct + '%' : '—';
@@ -1387,6 +1419,18 @@ function renderQuizCharts(data) {
   }
 }
 
+
+function renderQuizHardest(rows) {
+  const box = document.getElementById('qa-hardest-body');
+  if (!box) return;
+  if (!rows) { box.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text2);padding:14px">Shown with full numbers (after 🔄 Refresh)</td></tr>'; return; }
+  if (!rows.length) { box.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text2);padding:14px">No question has 5 or more answers yet</td></tr>'; return; }
+  box.innerHTML = rows.map((h, i) => `<tr>
+    <td>${i + 1}</td><td><strong>${escHtml(h.title || '')}</strong></td><td>${escHtml(h.class_name || '—')}</td><td>${escHtml(h.subject || '—')}</td>
+    <td>${escHtml(String(h.question || '').replace(/^q/i, 'Q'))} ${h.text ? `<div style="font-size:11px;color:var(--text2)">${escHtml(h.text)}</div>` : ''}</td>
+    <td>${Number(h.answers || 0).toLocaleString('en-IN')}</td>
+    <td><strong style="color:${h.wrong_pct >= 60 ? '#f87171' : h.wrong_pct >= 40 ? '#fbbf24' : 'inherit'}">${h.wrong_pct}%</strong></td></tr>`).join('');
+}
 
 function renderQuizTopTable(quizzes) {
   const tbody = document.getElementById('qa-top-table-body');

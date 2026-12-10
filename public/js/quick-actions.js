@@ -60,6 +60,9 @@ async function loadHomeDashboard() {
     const set = (id, v) => { const el = document.getElementById(id); if(el) el.textContent = v; };
     set('hk-live-apps',   (summary.live_apps        || 0).toLocaleString('en-IN'));
     set('hk-students',    (summary.active_students   || 0).toLocaleString('en-IN'));
+    set('hk-students-sub', summary.active_students_as_of
+      ? 'Active in the 7 days before Refresh · ' + new Date(summary.active_students_as_of).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+      : 'Synced in last 7 days');
     set('hk-geofences',   (summary.active_geofences  || 0).toLocaleString('en-IN'));
     set('hk-pending',     (summary.pending_approvals || 0).toLocaleString('en-IN'));
     set('hk-users',       (summary.user_accounts     || 0).toLocaleString('en-IN'));
