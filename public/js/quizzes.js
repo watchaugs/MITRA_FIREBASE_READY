@@ -360,17 +360,170 @@ async function loadQuizList() {
     }
     
     window._quizRows = Object.fromEntries(quizzes.map(q => [q.id, q]));
-    const shown = _qlistFilter(quizzes);
-    if (!shown.length) {
-      tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;color:var(--text2);padding:20px">${_qReviewOnly ? '🎉 Nothing waiting for review' : 'No quizzes match this filter'}</td></tr>`;
-      return;
-    }
-    tbody.innerHTML = shown.map(q => `
-      <tr class="quiz-row" data-qid="${q.id}">
+    window._quizAll = quizzes;
+    renderQuizTree(); // State › Class › Subject › Topic, with the filters above
+    
+  } catch(e) {
+    tbody.innerHTML = '<tr><td colspan="12" style="text-align:center;color:var(--text2);padding:20px">⚠ Connect backend to load live data</td></tr>';
+  }
+}
+
+// ── Master quiz list: a tree like the Curriculum Map ─────────────────────────
+// State › Class › Subject › Topic › quiz. A quiz's language copies sit under
+// it. Each copy gets a dashboard name State_LANG_Class_Subject_Topic_vN
+// (students still see the quiz's own title). vN = the order quizzes on the
+// same state / class / subject / topic were first created.
+let _qtCollapsed = null;            // tree nodes closed by the user
+let _qtSig = '';                    // filters last used (new filters → open all)
+function _qtTime(v) {
+  if (!v) return 0;
+  if (typeof v === 'object') return ((v._seconds ?? v.seconds) || 0) * 1000;
+  return Date.parse(v) || 0;
+}
+function _qtStates(q) { return Array.isArray(q.target_states) && q.target_states.length ? q.target_states : ['']; }
+function _qtSet(q) { return q.translation_group || q.id; }
+function _qtPart(v) { return String(v || '').trim().replace(/[_\s]+/g, '-') || 'NA'; }
+function _qtStateLabel(st) { return st ? _stateName(st) : 'All states (national)'; }
+// Version per state / class / subject / topic, counted on every quiz so a
+// filter never changes a name.
+function _qtVersions(all) {
+  const first = {}, groups = {};
+  all.forEach(q => { const k = _qtSet(q), t = _qtTime(q.created_at); if (!(k in first) || t < first[k]) first[k] = t; });
+  all.forEach(q => _qtStates(q).forEach(st => {
+    const g = [st, _clsKey(q.class_name), String(q.subject || '').toLowerCase(), String(q.topic || '').toLowerCase()].join('|');
+    (groups[g] = groups[g] || new Set()).add(_qtSet(q));
+  }));
+  const ver = {};
+  Object.entries(groups).forEach(([g, set]) => [...set]
+    .sort((a, b) => (first[a] - first[b]) || String(a).localeCompare(String(b)))
+    .forEach((k, i) => { ver[g + '|' + k] = i + 1; }));
+  return (q, st) => ver[[st, _clsKey(q.class_name), String(q.subject || '').toLowerCase(), String(q.topic || '').toLowerCase(), _qtSet(q)].join('|')] || 1;
+}
+function quizCodeName(q, st, verOf) {
+  const state = st ? _qtPart(_stateName(st)) : 'AllStates';
+  return [state, (langCode(q.language) || 'NA').toUpperCase(), _qtPart(_clsKey(q.class_name)),
+          _qtPart(q.subject), _qtPart(q.topic), 'v' + verOf(q, st)].join('_');
+}
+// Dropdowns hold what exists; a choice already made is kept.
+function _qtFillFilters(all) {
+  const fill = (id, vals, label, text) => {
+    const el = document.getElementById(id); if (!el) return;
+    const cur = el.value;
+    el.innerHTML = `<option value="">${label}</option>` + vals.map(v => `<option value="${escHtml(v)}">${escHtml(text ? text(v) : v)}</option>`).join('');
+    if (vals.includes(cur)) el.value = cur;
+  };
+  const uniq = (a) => [...new Set(a.filter(x => x !== undefined && x !== null))];
+  const states = uniq(all.flatMap(_qtStates)).sort((a, b) => (a === '') - (b === '') || _qtStateLabel(a).localeCompare(_qtStateLabel(b)));
+  fill('qf-state', states.map(s => s || '*'), 'Any state', s => s === '*' ? 'All states (national)' : _stateName(s));
+  fill('qf-lang', uniq(all.map(q => langCode(q.language)).filter(Boolean)).sort(), 'All languages', c => `${langLabel(c)} (${c.toUpperCase()})`);
+  fill('qf-class', uniq(all.map(q => _clsKey(q.class_name)).filter(Boolean)).sort((a, b) => (parseInt(a) || 99) - (parseInt(b) || 99) || a.localeCompare(b)), 'All classes', c => /^\d+$/.test(c) ? 'Class ' + c : c);
+  fill('qf-subject', uniq(all.map(q => q.subject).filter(Boolean)).sort(), 'All subjects');
+  fill('qf-topic', uniq(all.map(q => q.topic).filter(Boolean)).sort(), 'All topics');
+}
+function qtClearFilters() {
+  ['qf-state', 'qf-lang', 'qf-class', 'qf-subject', 'qf-topic', 'quiz-search-filter'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  renderQuizTree();
+}
+function qtExpandAll(open) {
+  _qtCollapsed = new Set(open ? [] : [...document.querySelectorAll('#quiz-master-tbody .qt-node')].map(r => r.dataset.node));
+  _qtApplyCollapse();
+}
+function qtToggle(node) {
+  _qtCollapsed.has(node) ? _qtCollapsed.delete(node) : _qtCollapsed.add(node);
+  _qtApplyCollapse();
+}
+function _qtApplyCollapse() {
+  document.querySelectorAll('#quiz-master-tbody tr[data-anc]').forEach(r => {
+    const hidden = r.dataset.anc.split(' ').some(a => a && _qtCollapsed.has(a));
+    r.style.display = hidden ? 'none' : '';
+    if (hidden) { const cb = r.querySelector('.quiz-checkbox'); if (cb) cb.checked = false; } // never bulk-edit what you can't see
+  });
+  document.querySelectorAll('#quiz-master-tbody .qt-node').forEach(r => {
+    const a = r.querySelector('.qt-arrow'); if (a) a.textContent = _qtCollapsed.has(r.dataset.node) ? '▸' : '▾';
+  });
+}
+function renderQuizTree() {
+  const tbody = document.getElementById('quiz-master-tbody');
+  if (!tbody) return;
+  const all = window._quizAll || [];
+  _qtFillFilters(all);
+  const val = (id) => document.getElementById(id)?.value || '';
+  const fSt = val('qf-state'), fLang = val('qf-lang'), fCls = val('qf-class'), fSub = val('qf-subject'), fTop = val('qf-topic');
+  const term = val('quiz-search-filter').trim().toLowerCase();
+  const verOf = _qtVersions(all);
+  const items = [];
+  _qlistFilter(all).forEach(q => _qtStates(q).forEach(st => {
+    if (fSt && (fSt === '*' ? st !== '' : st !== fSt)) return;
+    if (fLang && langCode(q.language) !== fLang) return;
+    if (fCls && _clsKey(q.class_name) !== fCls) return;
+    if (fSub && (q.subject || '') !== fSub) return;
+    if (fTop && (q.topic || '') !== fTop) return;
+    const name = quizCodeName(q, st, verOf);
+    if (term && ![name, q.title, q.title_en, q.topic, q.subject].join(' ').toLowerCase().includes(term)) return;
+    items.push({ st, q, name });
+  }));
+  if (!items.length) {
+    tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;color:var(--text2);padding:20px">${_qReviewOnly ? '🎉 Nothing waiting for review' : 'No quizzes match these filters'}</td></tr>`;
+    return;
+  }
+  // State › Class › Subject › Topic › quiz (set) › language copies
+  const tree = new Map();
+  const at = (m, k) => { if (!m.has(k)) m.set(k, new Map()); return m.get(k); };
+  items.forEach(it => {
+    const topic = at(at(at(at(tree, it.st), _clsKey(it.q.class_name) || '—'), it.q.subject || '—'), it.q.topic || '—');
+    const set = _qtSet(it.q);
+    if (!topic.has(set)) topic.set(set, []);
+    topic.get(set).push(it);
+  });
+  const sigNow = [fSt, fLang, fCls, fSub, fTop, term, _qReviewOnly].join('|');
+  const filtering = !!(fSt || fLang || fCls || fSub || fTop || term || _qReviewOnly);
+  const firstTime = _qtCollapsed === null;
+  if (firstTime || sigNow !== _qtSig) _qtCollapsed = new Set(); // new filters → show every match
+  _qtSig = sigNow;
+  const sets = (m) => { let n = 0; const walk = (x) => x instanceof Map ? x.forEach(walk) : n++; walk(m); return n; };
+  const byKey = (a, b) => (parseInt(a) || 999) - (parseInt(b) || 999) || String(a).localeCompare(String(b));
+  const out = [];
+  const node = (key, anc, depth, icon, label, m) => {
+    if (firstTime && !filtering && depth >= 1) _qtCollapsed.add(key); // start with classes closed
+    out.push(`<tr class="qt-node" data-node="${key}" data-anc="${anc}" onclick="qtToggle(this.dataset.node)" style="cursor:pointer;background:var(--bg2)">
+      <td colspan="12" style="padding-left:${10 + depth * 20}px;font-weight:${depth ? 600 : 700}"><span class="qt-arrow">▾</span> ${icon} ${escHtml(label)} <span style="color:var(--text3);font-weight:400">· ${sets(m)} quiz${sets(m) === 1 ? '' : 'zes'}</span></td></tr>`);
+  };
+  let n = 0;
+  const id = () => 'qt' + (n++);
+  [...tree.keys()].sort((a, b) => (a === '') - (b === '') || _qtStateLabel(a).localeCompare(_qtStateLabel(b))).forEach(st => {
+    const kS = 'S:' + encodeURIComponent(st || '*'), mS = tree.get(st);
+    node(kS, '', 0, '🗺️', _qtStateLabel(st), mS);
+    [...mS.keys()].sort(byKey).forEach(cls => {
+      const kC = kS + '/' + encodeURIComponent(cls), mC = mS.get(cls);
+      node(kC, kS, 1, '🎓', /^\d+$/.test(cls) ? 'Class ' + cls : cls, mC);
+      [...mC.keys()].sort().forEach(sub => {
+        const kSub = kC + '/' + encodeURIComponent(sub), mSub = mC.get(sub);
+        node(kSub, `${kS} ${kC}`, 2, '📘', sub, mSub);
+        [...mSub.keys()].sort().forEach(top => {
+          const kT = kSub + '/' + encodeURIComponent(top), mT = mSub.get(top);
+          node(kT, `${kS} ${kC} ${kSub}`, 3, '📄', top, mT);
+          const anc = `${kS} ${kC} ${kSub} ${kT}`;
+          [...mT.values()]
+            .sort((a, b) => verOf(a[0].q, a[0].st) - verOf(b[0].q, b[0].st))
+            .forEach(copies => copies
+              // the quiz it was translated from first, then by language
+              .sort((a, b) => (_qtSet(b.q) === b.q.id) - (_qtSet(a.q) === a.q.id) || langCode(a.q.language).localeCompare(langCode(b.q.language)))
+              .forEach((it, i) => out.push(quizRowHtml(it.q, it.name, anc, i > 0))));
+        });
+      });
+    });
+  });
+  tbody.innerHTML = out.join('');
+  _qtApplyCollapse();
+}
+function quizRowHtml(q, name, anc, isCopy) {
+  return `
+      <tr class="quiz-row" data-qid="${q.id}" data-anc="${anc}">
         <td style="text-align: center;">
           <input type="checkbox" class="quiz-checkbox" value="${q.id}" style="cursor: pointer;">
         </td>
-        <td>${quizTitleCell(q)}${quizReviewBadge(q)}</td>
+        <td style="padding-left:${isCopy ? 110 : 90}px">${isCopy ? '<span style="color:var(--text3)">↳ </span>' : ''}<strong title="${escHtml(q.title || '')}">${escHtml(name)}</strong>
+          <div style="font-size:11px;color:var(--text2)">${escHtml(quizTitle(q))}${q.title_en_source === 'machine' ? ' <span style="color:var(--text3)">(machine English)</span>' : ''}</div>${quizReviewBadge(q)}</td>
         <td>${escHtml(q.class_name||'—')}</td>
         <td>${escHtml(q.subject||'—')}</td>
         <td>${escHtml(q.topic||'—')}</td>
@@ -389,17 +542,7 @@ async function loadQuizList() {
             <button class="btn btn-s btn-sm" onclick="openQuizTranslate('${q.id}')" title="Translate to other languages">🌐 Translate</button>
           </div>
         </td>
-      </tr>
-    `).join('');
-    
-    // Re-apply search filters if they are currently typed in
-    if (typeof applyQuizFilters === 'function') {
-      applyQuizFilters();
-    }
-    
-  } catch(e) {
-    tbody.innerHTML = '<tr><td colspan="12" style="text-align:center;color:var(--text2);padding:20px">⚠ Connect backend to load live data</td></tr>';
-  }
+      </tr>`;
 }
 
 function quizStatusBadge(status) {

@@ -1390,9 +1390,15 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
     </div>
 
     <div class="quiz-command-bar" style="display: flex; gap: 10px; margin-bottom: 20px; align-items: center; flex-wrap: wrap; background: var(--bg2); padding: 12px; border-radius: 8px; border: 1px solid var(--border);">
-      <input type="text" id="quiz-search-filter" placeholder="Search by topic or title..." class="form-input" style="width: 250px; padding: 6px 12px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--text);">
-      
-      <button class="btn btn-s btn-sm" onclick="applyQuizFilters()">🔍 Search</button>
+      <input type="text" id="quiz-search-filter" oninput="renderQuizTree()" placeholder="Search name, title or topic…" class="form-input" style="width: 230px; padding: 6px 12px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--text);">
+      <select class="sel" id="qf-state" onchange="renderQuizTree()" style="width:140px"><option value="">Any state</option></select>
+      <select class="sel" id="qf-lang" onchange="renderQuizTree()" style="width:140px"><option value="">All languages</option></select>
+      <select class="sel" id="qf-class" onchange="renderQuizTree()" style="width:110px"><option value="">All classes</option></select>
+      <select class="sel" id="qf-subject" onchange="renderQuizTree()" style="width:130px"><option value="">All subjects</option></select>
+      <select class="sel" id="qf-topic" onchange="renderQuizTree()" style="width:150px"><option value="">All topics</option></select>
+      <button class="btn btn-s btn-sm" onclick="qtClearFilters()" title="Clear search and filters">✕ Clear</button>
+      <button class="btn btn-s btn-sm" onclick="qtExpandAll(true)" title="Open every section">⊞ Expand all</button>
+      <button class="btn btn-s btn-sm" onclick="qtExpandAll(false)" title="Close every section">⊟ Collapse all</button>
 
       <div style="border-left: 1px solid var(--border); height: 24px; margin: 0 10px;"></div>
 
@@ -3791,7 +3797,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 <!-- ═══════════════════════════════════════════════════════════════════════════
      QUIZ MANAGER & INDIA LOCATIONS — Full JavaScript
 ═══════════════════════════════════════════════════════════════════════════ -->
-<script src="/js/quizzes.js?v=5"></script>
+<script src="/js/quizzes.js?v=6"></script>
 
 <script src="/js/curriculum.js?v=2"></script>
 
