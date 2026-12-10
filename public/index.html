@@ -3751,14 +3751,14 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:14px">
       <div>
         <label style="font-size:11px;color:var(--text2);display:block;margin-bottom:4px">Organisation Name *</label>
-        <input class="inp" id="cert-org" placeholder="e.g. MITRA EdTech Pvt. Ltd." style="font-size:12px">
+        <input class="inp" id="cert-org" placeholder="e.g. MITRA EdTech Pvt. Ltd." value="WatchAugs Technologies Pvt. Ltd." style="font-size:12px">
       </div>
       <div>
         <label style="font-size:11px;color:var(--text2);display:block;margin-bottom:4px">Platform / Product</label>
         <input class="inp" id="cert-product" placeholder="e.g. MITRA Admin Platform" value="MITRA Admin Platform" style="font-size:12px">
       </div>
       <div>
-        <label style="font-size:11px;color:var(--text2);display:block;margin-bottom:4px">Certificate Valid Until</label>
+        <label style="font-size:11px;color:var(--text2);display:block;margin-bottom:4px">Review By (blank = 12 months)</label>
         <input class="inp" id="cert-validity" type="date" style="font-size:12px">
       </div>
     </div>
@@ -3777,7 +3777,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 
   <!-- CERTIFICATE MODAL -->
   <div id="cert-modal" style="display:none;position:fixed;inset:0;z-index:9000;background:rgba(0,0,0,.75);backdrop-filter:blur(6px);align-items:center;justify-content:center;padding:20px">
-    <div style="background:#fff;border-radius:16px;width:100%;max-width:820px;max-height:90vh;overflow-y:auto;box-shadow:0 40px 80px rgba(0,0,0,.5)">
+    <div style="background:#fff;border-radius:16px;width:100%;max-width:1160px;max-height:92vh;overflow:auto;box-shadow:0 40px 80px rgba(0,0,0,.5)">
       <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid #e5e7eb;background:#f9fafb;border-radius:16px 16px 0 0">
         <div style="font-family:'Syne',sans-serif;font-size:14px;font-weight:700;color:#1e293b">🏅 Compliance Readiness Certificate Preview</div>
         <div style="display:flex;gap:8px">
@@ -4070,7 +4070,7 @@ body.theme-deepvoid .tn.on   { background: rgba(224,64,251,.15); border-color: r
 
   
 <script src="/api-client.js?v=2" defer></script>
-<script src="/ads-compliance.js?v=2"></script>
+<script src="/ads-compliance.js?v=3"></script>
 <script src="/legal-policies.js?v=3"></script>
 
 <script src="/js/users.js?v=1"></script>

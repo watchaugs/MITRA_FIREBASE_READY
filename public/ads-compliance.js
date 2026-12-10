@@ -700,56 +700,104 @@ function exportData(type, fmt) {
 }
 
 // ── Readiness certificate — states the REAL result of the live checks ──
+// Design (Option 4): landscape A4, black header with the WatchAugs logo, one
+// large tile per law, the check names, a faint logo watermark behind.
+const CERT_LAWS = [
+  { id: 'dpdp',   name: 'DPDP ACT',   year: '2023', sub: 'Digital Personal Data Protection' },
+  { id: 'rules',  name: 'DPDP RULES', year: '2025', sub: 'Notified 14 Nov 2025' },
+  { id: 'itact',  name: 'IT ACT',     year: '2000', sub: '§43A · §72A' },
+  { id: 'spdi',   name: 'SPDI RULES', year: '2011', sub: 'Reasonable security practices' },
+  { id: 'itr',    name: 'IT RULES',   year: '2021', sub: 'Grievance redressal' },
+  { id: 'certin', name: 'CERT-IN',    year: '2022', sub: 'Cyber-security directions' },
+];
+// Live check → the laws it serves. A tile is "in place" only when every
+// check listed against it passes.
+const CERT_LAWS_OF = {
+  privacy_policy:    ['dpdp', 'rules', 'spdi'],
+  consent_mechanism: ['dpdp', 'rules', 'spdi'],
+  parental_consent:  ['dpdp', 'rules'],
+  retention_policy:  ['dpdp', 'rules'],
+  right_to_erasure:  ['dpdp', 'rules'],
+  dpo_appointed:     ['dpdp', 'rules'],
+  grievance_officer: ['dpdp', 'spdi', 'itr'],
+  breach_procedure:  ['dpdp', 'rules', 'certin'],
+  data_localisation: ['certin'],
+  audit_log_active:  ['certin', 'itact'],
+  admin_mfa:         ['rules', 'spdi', 'itact'],
+};
 async function openCertificateModal() {
   let d;
   try { d = await _liveChecks(); } catch (e) { showToast('❌ Could not run the checks: ' + e.message); return; }
   const checks = d.checks || [];
-  const failed = checks.filter(c => !c.status);
-  const critical = failed.filter(c => c.severity === 'critical');
-  const ready = failed.length === 0;
   const val = id => (document.getElementById(id) || {}).value || '';
-  const org = val('cert-org') || 'Your Organisation';
+  const org = val('cert-org') || 'WatchAugs Technologies Pvt. Ltd.';
   const product = val('cert-product') || 'MITRA Admin Platform';
+  const fmt = (dt) => dt.toLocaleDateString('en-IN', { year: 'numeric', month: 'long', day: 'numeric' });
   const validEl = document.getElementById('cert-validity');
-  const validUntil = validEl && validEl.value ? new Date(validEl.value).toLocaleDateString('en-IN', { year: 'numeric', month: 'long', day: 'numeric' }) : '—';
+  const next = new Date(); next.setFullYear(next.getFullYear() + 1);          // default: review in 12 months
+  const validUntil = validEl && validEl.value ? fmt(new Date(validEl.value)) : fmt(next);
   const signatory = val('cert-signatory');
   const refInput = document.getElementById('cert-refno');
   const ref = (refInput && refInput.value) || ('MITRA-SA-' + Date.now().toString(36).toUpperCase());
   if (refInput && !refInput.value) refInput.value = ref;
-  const issueDate = new Date().toLocaleDateString('en-IN', { year: 'numeric', month: 'long', day: 'numeric' });
-  const title = ready ? 'ALL LIVE CHECKS PASSED' : (critical.length ? 'ACTION REQUIRED — CRITICAL ITEMS OPEN' : 'ACTION REQUIRED');
-  const colour = ready ? '#047857' : (critical.length ? '#b91c1c' : '#b45309');
-
+  const issueDate = fmt(new Date());
+  const byKey = Object.fromEntries(checks.map(c => [c.key, c]));
+  const officer = (k) => (byKey[k] && byKey[k].status) ? _escHTML(byKey[k].description || '') : '<span style="color:#b91c1c">Not appointed</span>';
+  // Logo lettering: Schluber (public/fonts/Schluber.ttf), else a heavy condensed fallback.
+  const brand = "'Schluber', Impact, 'Arial Narrow Bold', 'Arial Narrow', sans-serif";
+  const fontCss = `@font-face{font-family:'Schluber';src:url('${location.origin}/fonts/Schluber.ttf') format('truetype');font-display:block}`;
+  const logo = location.origin + '/img/watchaugs-logo.png';
+  const tick = (ok) => ok
+    ? '<span style="flex:none;width:18px;height:18px;border-radius:50%;background:#FFC000;color:#181717;font-size:11px;line-height:18px;text-align:center;font-weight:900">✓</span>'
+    : '<span style="flex:none;width:18px;height:18px;border-radius:50%;background:#dc2626;color:#fff;font-size:11px;line-height:18px;text-align:center;font-weight:900">!</span>';
+  const tiles = CERT_LAWS.map(l => {
+    const mine = checks.filter(c => (CERT_LAWS_OF[c.key] || []).includes(l.id));
+    const open = mine.filter(c => !c.status).length;
+    const ok = mine.length > 0 && open === 0;
+    return `<div style="flex:1;border-radius:12px;overflow:hidden;border:2px solid ${ok ? '#181717' : '#dc2626'};box-shadow:0 4px 0 ${ok ? '#FFC000' : '#fca5a5'};background:${ok ? '#181717' : '#fff'}">
+      <div style="padding:10px 6px 8px;text-align:center">
+        <div style="font-family:${brand};letter-spacing:1.5px;font-size:19px;color:${ok ? '#FFC000' : '#dc2626'}">${l.name}</div>
+        <div style="font-family:${brand};letter-spacing:1.5px;font-size:28px;line-height:1;color:${ok ? '#fff' : '#181717'}">${l.year}</div>
+        <div style="font-size:9px;color:${ok ? '#d1d5db' : '#6b7280'};margin-top:4px">${l.sub}</div></div>
+      <div style="background:${ok ? '#FFC000' : '#dc2626'};color:${ok ? '#181717' : '#fff'};text-align:center;font-size:10.5px;font-weight:800;letter-spacing:1px;padding:4px 0">${ok ? '✓ IN PLACE' : `! ${open} OPEN`}</div></div>`;
+  }).join('');
+  const half = Math.ceil(checks.length / 2);
+  const col = (arr) => arr.map(c => `<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid #eee">${tick(c.status)}
+      <div style="font-size:13px;font-weight:600;color:${c.status ? '#181717' : '#b91c1c'}">${_escHTML(c.title)}</div></div>`).join('');
+  let rose = '';
+  for (let i = 0; i < 24; i++) rose += `<ellipse cx="60" cy="60" rx="56" ry="20" fill="none" stroke="#b38600" stroke-width=".5" transform="rotate(${i * 7.5} 60 60)"/>`;
+  const seal = `<svg width="108" height="108" viewBox="0 0 120 120"><circle cx="60" cy="60" r="58" fill="#FFC000"/>${rose}
+    <circle cx="60" cy="60" r="36" fill="#181717"/><circle cx="60" cy="60" r="32" fill="none" stroke="#FFC000" stroke-dasharray="1.5 2"/>
+    <text x="60" y="60" text-anchor="middle" fill="#FFC000" font-size="18" font-family="${brand.replace(/"/g, '')}">${d.score}%</text>
+    <text x="60" y="74" text-anchor="middle" fill="#fff" font-size="7" font-weight="700" letter-spacing="1">${d.passed}/${d.total} LIVE</text></svg>`;
   const certHTML = `
-  <div id="cert-printable" style="font-family:'DM Sans',sans-serif;padding:40px;background:#fff;color:#1e1b4b;max-width:780px;margin:0 auto">
-    <div style="text-align:center;margin-bottom:24px;padding-bottom:20px;border-bottom:2px solid #e0e7ff">
-      <div style="font-size:11px;font-weight:700;color:#6366f1;letter-spacing:3px;text-transform:uppercase;margin-bottom:10px">MITRA PLATFORM · INTERNAL SELF-ASSESSMENT</div>
-      <div style="font-size:24px;font-weight:900;color:${colour};letter-spacing:1px;text-transform:uppercase">${title}</div>
-      <div style="font-size:13px;color:#64748b;margin-top:6px">Compliance Readiness — ${d.passed}/${d.total} live checks passed (${d.score}%)</div>
-    </div>
-    <div style="text-align:center;margin-bottom:18px">
-      <div style="font-size:16px;font-weight:700">${_escHTML(org)}</div>
-      <div style="font-size:13px;color:#64748b;margin-top:4px">${_escHTML(product)}</div>
-    </div>
-    <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:18px">
-      ${checks.map(c => `<tr><td style="padding:6px 8px;border-bottom:1px solid #eef2ff">${c.status ? '✅' : (c.severity === 'critical' ? '⛔' : '❌')} ${_escHTML(c.title)}</td>
-        <td style="padding:6px 8px;border-bottom:1px solid #eef2ff;color:#64748b">${_escHTML(c.description || '')}</td></tr>`).join('')}
-    </table>
-    <div style="font-size:10.5px;color:#64748b;line-height:1.7;margin-bottom:18px">
-      Frameworks considered: DPDP Act 2023 · IT Act 2000 §43A · CERT-In Directions 2022. CERT-In items are self-declared on the Compliance page.
-      No external certification (e.g. ISO/IEC 27001) is claimed by this document.
-    </div>
-    <div style="display:flex;justify-content:space-between;align-items:flex-end;padding-top:16px;border-top:1px solid #e0e7ff;font-size:11px;color:#64748b;line-height:1.9">
-      <div>
-        <div>Reference No. <strong style="color:#1e1b4b;font-family:monospace">${_escHTML(ref)}</strong></div>
-        <div>Assessed on <strong style="color:#1e1b4b">${issueDate}</strong></div>
-        <div>Review by <strong style="color:#1e1b4b">${validUntil}</strong></div>
+  <div id="cert-printable" style="position:relative;width:1123px;height:794px;overflow:hidden;margin:0 auto;background:#fff;font-family:'DM Sans',Arial,sans-serif;color:#181717">
+    <style>${fontCss}</style>
+    <img src="${logo}" alt="" style="position:absolute;left:50%;top:60%;transform:translate(-50%,-50%);width:600px;opacity:.045">
+    <div style="height:250px;background:#181717;display:flex;align-items:center;gap:30px;padding:0 44px;color:#fff;position:relative">
+      <div style="background:#fff;border-radius:18px;padding:12px 18px"><img src="${logo}" alt="WatchAugs" style="height:200px;display:block"></div>
+      <div style="flex:1">
+        <div style="font-size:12px;letter-spacing:6px;color:#FFC000;font-weight:700">CERTIFICATE OF COMPLIANCE READINESS</div>
+        <div style="font-family:${brand};letter-spacing:1.5px;font-size:36px;margin-top:8px;line-height:1.1">${_escHTML(org).toUpperCase()}</div>
+        <div style="color:#d1d5db;font-size:15px;margin-top:4px">${_escHTML(product)}</div>
+        <div style="color:#d1d5db;font-size:11px;margin-top:10px">Ref. <b style="color:#fff;font-family:monospace">${_escHTML(ref)}</b> · Issued <b style="color:#fff">${issueDate}</b> · Review by <b style="color:#fff">${validUntil}</b></div>
       </div>
-      <div style="text-align:right">
-        <div style="width:160px;border-bottom:1.5px solid #1e1b4b;margin-bottom:5px;margin-left:auto"></div>
-        ${signatory ? `<div style="font-weight:700;color:#1e1b4b;font-size:12px">${_escHTML(signatory)}</div>` : '<div style="font-style:italic">Authorised Signatory</div>'}
-        <div>${_escHTML(org)}</div>
-      </div>
+      <div style="text-align:center"><div style="font-family:${brand};font-size:58px;color:#FFC000;line-height:1">${d.score}%</div>
+        <div style="font-size:11px;color:#d1d5db">${d.passed}/${d.total} live checks</div></div>
+    </div>
+    <div style="height:6px;background:#FFC000"></div>
+    <div style="position:relative;padding:14px 44px 0">
+      <div style="font-size:10px;letter-spacing:4px;font-weight:800;color:#92400e;margin-bottom:8px">ACTS &amp; COMPLIANCES ASSESSED</div>
+      <div style="display:flex;gap:12px">${tiles}</div>
+      <div style="display:flex;gap:34px;margin-top:14px"><div style="flex:1">${col(checks.slice(0, half))}</div><div style="flex:1">${col(checks.slice(half))}</div></div>
+      <div style="font-size:10px;color:#374151;margin-top:6px"><b>Data Protection Officer:</b> ${officer('dpo_appointed')} &nbsp;·&nbsp; <b>Grievance Officer:</b> ${officer('grievance_officer')}</div>
+    </div>
+    <div style="position:absolute;left:44px;right:44px;bottom:18px;display:flex;justify-content:space-between;align-items:flex-end">
+      <div style="font-size:8px;color:#9ca3af;max-width:560px;line-height:1.5">Internal self-assessment generated from the live checks of the MITRA platform. It states the result on the date of issue and is not an external certification (e.g. ISO/IEC 27001). CERT-In items are self-declared.</div>
+      ${seal}
+      <div style="text-align:center;width:210px"><div style="border-bottom:1.5px solid #181717;height:30px;margin-bottom:5px"></div>
+        <div style="font-weight:700;font-size:12px">${signatory ? _escHTML(signatory) : 'Authorised Signatory'}</div>
+        <div style="font-size:10px;color:#6b7280">${_escHTML(org)}</div></div>
     </div>
   </div>`;
   const content = document.getElementById('cert-content');
@@ -765,11 +813,16 @@ function closeCertificateModal() {
 function printCertificate() {
   const content = document.getElementById('cert-printable');
   if (!content) return;
-  const win = window.open('', '_blank', 'width=900,height=700');
-  win.document.write(`<!DOCTYPE html><html><head><title>Compliance Self-Assessment</title>
-  <style>* { box-sizing:border-box;margin:0;padding:0; } body { font-family:sans-serif; } @media print { body { -webkit-print-color-adjust:exact; } }</style>
+  const win = window.open('', '_blank', 'width=1200,height=900');
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Compliance Readiness Certificate</title>
+  <style>* { box-sizing:border-box;margin:0;padding:0; } body { font-family:sans-serif; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  @page { size: A4 landscape; margin: 0; }</style>
   </head><body>${content.outerHTML}</body></html>`);
   win.document.close();
   win.focus();
-  setTimeout(() => { win.print(); }, 500);
+  // Print once the logo and the Schluber font have loaded (else they print blank).
+  const imgs = [...win.document.images];
+  const fonts = win.document.fonts ? win.document.fonts.ready : Promise.resolve();
+  const loaded = Promise.all(imgs.map(i => i.complete ? null : new Promise(ok => { i.onload = ok; i.onerror = ok; })));
+  Promise.all([fonts, loaded]).then(() => setTimeout(() => win.print(), 200));
 }
