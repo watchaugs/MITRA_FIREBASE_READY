@@ -45,6 +45,7 @@ const AR_FILE_TYPES = {
   '.mind': 'application/octet-stream',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
   '.mp3': 'audio/mpeg', '.aac': 'audio/aac', '.m4a': 'audio/aac', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg', // Ogg-Opus narration (the app's default) — was refused with 400
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4',
 };
 router.get('/file/:name', async (req, res) => {
@@ -77,13 +78,11 @@ router.get('/file/:name', async (req, res) => {
       return { start, end };
     };
 
-    let total;
+    let total, whole;
     try {
-      // Peek size first (cheap) so we can answer a Range correctly.
-      const head = await storage.statStream(key, {});
-      total = head.size;
-      // We only needed the size; drop this probe stream.
-      if (head.stream && head.stream.destroy) head.stream.destroy();
+      // One storage read: its size answers a Range, its stream serves a whole-file request.
+      whole = await storage.statStream(key, {});
+      total = whole.size;
     } catch (e) {
       res.set('Cache-Control', 'no-store');
       return res.status(404).json({ error: 'File not found' });
@@ -91,6 +90,8 @@ router.get('/file/:name', async (req, res) => {
 
     const range = parseRange(req.headers.range, total);
     if (range) {
+      // Only a byte window is wanted: drop the whole-file stream.
+      if (whole.stream && whole.stream.destroy) whole.stream.destroy();
       const { start, end } = range;
       const { stream } = await storage.statStream(key, { start, end });
       res.status(206);
@@ -100,8 +101,8 @@ router.get('/file/:name', async (req, res) => {
       return stream.pipe(res);
     }
 
-    // No Range → whole file.
-    const { stream } = await storage.statStream(key, {});
+    // No Range → whole file, from the read already open.
+    const { stream } = whole;
     res.set('Content-Length', String(total));
     stream.on('error', () => { if (!res.headersSent) res.status(500).end(); });
     stream.pipe(res);
