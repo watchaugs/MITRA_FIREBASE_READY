@@ -877,6 +877,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
         <button class="btn btn-s btn-sm" onclick="addQuizQuestion()">+ Add Question</button>
         <button class="btn btn-s btn-sm" onclick="addQuizQuestion('picture')" title="Answer choices can be pictures, text, or both">🖼️ + Picture round</button>
         <button class="btn btn-s btn-sm" onclick="addQuizQuestion('sequence')" title="Students put the steps in the right order">🔢 + Sequence round</button>
+        <button class="btn btn-s btn-sm" onclick="MitraMathToolbar.check('#mqs-questions-container')" title="Find x^2, H2O, Fe3+ and similar, and turn them into x², H₂O, Fe³⁺">🧮 Check formulas</button>
       </div>
     </div>
     <div id="mqs-questions-container" style="display:grid;gap:14px;max-height:360px;overflow-y:auto;padding-right:4px"></div>
@@ -2335,7 +2336,8 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
       <button class="btn btn-s btn-sm" onclick="checkBhashiniHealth()">🔌 Test Bhashini keys</button>
     </div>
     <div id="studio-body">
-      <textarea class="inp" id="studio-text" rows="3" placeholder="Narration text (source language)…" style="width:100%;font-size:13px;margin-bottom:8px"></textarea>
+      <textarea class="inp" id="studio-text" rows="3" placeholder="Narration text (source language)… formulas like x², H₂O, √16 are read out as words" style="width:100%;font-size:13px;margin-bottom:4px"></textarea>
+      <div style="text-align:right;margin-bottom:8px"><button class="btn btn-s btn-sm" onclick="MitraMathToolbar.check('#studio-body')" title="Find x^2, H2O, Fe3+ and similar, and turn them into x², H₂O, Fe³⁺">🧮 Check formulas</button></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start;margin-bottom:8px">
         <select class="sel" id="studio-class" style="width:110px">
           <option value="">Class</option>
@@ -3825,10 +3827,14 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
   
 <script src="/js/core.js?v=1"></script>
 
+<!-- Maths & chemistry formulas: engine (also used by the server) + editing toolbar -->
+<script src="/js/math-text.js?v=1"></script>
+<script src="/js/math-toolbar.js?v=1"></script>
+
 <!-- ═══════════════════════════════════════════════════════════════════════════
      QUIZ MANAGER & INDIA LOCATIONS — Full JavaScript
 ═══════════════════════════════════════════════════════════════════════════ -->
-<script src="/js/quizzes.js?v=7"></script>
+<script src="/js/quizzes.js?v=8"></script>
 
 <script src="/js/curriculum.js?v=3"></script>
 

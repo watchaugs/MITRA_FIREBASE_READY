@@ -18,6 +18,7 @@ const { pickFields } = require('../lib/writeGuard');
 const log = require('../lib/logger');
 const { transcodeNarration } = require('../lib/audioTranscode');
 const bhashini = require('../lib/bhashini');
+const mathText = require('../lib/mathText');
 const vt = require('../lib/videoTranscode');
 // NOTE: fs and UPLOAD_DIR removed — all file I/O now goes through lib/storage.js
 // In dev (no STORAGE_BUCKET set): files save to ./uploads/ on local disk
@@ -1466,7 +1467,13 @@ router.post('/narration-studio/translate', requirePerm('perm_upload_unity'), asy
     if (lang === src) { translations[lang] = text; continue; }
     try {
       const out = [];
-      for (const c of chunks) out.push(await bhashini.translate(c, src, lang));
+      for (const c of chunks) {
+        // Formulas (H₂O, x², $\frac{a}{b}$) are kept out of translation; if a
+        // kept marker does not come back, the chunk is translated as it is.
+        const p = mathText.protect(c);
+        const back = p.restore(await bhashini.translate(p.text, src, lang));
+        out.push(back != null ? back : await bhashini.translate(c, src, lang));
+      }
       const joined = out.join(' ').replace(/\s+/g, ' ').trim();
       if (!joined) throw new Error('Empty translation');
       translations[lang] = joined;

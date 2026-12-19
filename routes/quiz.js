@@ -172,8 +172,12 @@ function _langCode(v) {
 // Bhashini as they are (it keeps digits). The old hidden-marker trick lost the
 // numbers: Bhashini drops the invisible characters, so "Class 9" came back as
 // "Class 0" and an option "206" as "0".
-const _KEEP_RE = /(\{[^}]+\}|\$[^$]+\$|\b[A-Za-z]+\d[A-Za-z\d]*\b|\b[A-Z]{2,}\b|\d+(?:[.,]\d+)?\s?(?:%|kg|mg|km|cm|mm|ml|g|m|l|°[CF]?)(?![A-Za-z]))/g;
-const _KEEP_ALL_RE = /(\{[^}]+\}|\$[^$]+\$|\b[A-Za-z]+\d[A-Za-z\d]*\b|\b[A-Z]{2,}\b|\d+(?:[.,]\d+)?(?:\s?(?:%|kg|mg|km|cm|mm|ml|g|m|l|°[CF]?)(?![A-Za-z]))?)/g;
+// Formulas (H₂O, x², √2, ½, $\frac{1}{2}$) are kept whole as well; they are
+// tried first so H₂O is not cut at "H".
+const { MATH_TOKEN } = require('../lib/mathText');
+const _withMath = (re) => new RegExp(`(${MATH_TOKEN.source}|${re.source.slice(1, -1)})`, 'g');
+const _KEEP_RE = _withMath(/(\{[^}]+\}|\$[^$]+\$|\b[A-Za-z]+\d[A-Za-z\d]*\b|\b[A-Z]{2,}\b|\d+(?:[.,]\d+)?\s?(?:%|kg|mg|km|cm|mm|ml|g|m|l|°[CF]?)(?![A-Za-z]))/g);
+const _KEEP_ALL_RE = _withMath(/(\{[^}]+\}|\$[^$]+\$|\b[A-Za-z]+\d[A-Za-z\d]*\b|\b[A-Z]{2,}\b|\d+(?:[.,]\d+)?(?:\s?(?:%|kg|mg|km|cm|mm|ml|g|m|l|°[CF]?)(?![A-Za-z]))?)/g);
 const _numSig = (t) => (String(t).match(/\d+(?:[.,]\d+)?/g) || []).sort().join('|');
 const _mark = (k) => `QZX${String.fromCharCode(65 + k)}XZQ`;
 async function _tr(text, src, tgt) {

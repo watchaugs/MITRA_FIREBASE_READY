@@ -712,9 +712,9 @@ async function toggleQuizReviewDrawer(id, forceOpen) {
   if (!qs.some(x => x.back_en)) { body.innerHTML = 'No review data yet for this quiz — run the backfill (scripts/backfill_quiz_english.js) or translate it again.'; return; }
 
   const ok = (b, label) => `<span style="white-space:nowrap;color:${b ? '#10b981' : '#ef4444'}">${b ? '✓' : '✗'} ${label}</span>`;
-  const opts = (arr, ci) => (arr || []).map((o, k) => `<div>${k === ci ? '✅' : '▫️'} ${escHtml(o || '(picture)')}</div>`).join('');
+  const opts = (arr, ci) => (arr || []).map((o, k) => `<div>${k === ci ? '✅' : '▫️'} ${o ? mmHtml(o) : '(picture)'}</div>`).join('');
   const col = (head, obj, ci, dim) => `<div${dim ? ' style="opacity:.8"' : ''}><div style="color:var(--text3);font-size:11px">${head}</div>
-      <div style="font-weight:600">${escHtml((obj || {}).question_text || '—')}</div>${opts((obj || {}).options, ci)}</div>`;
+      <div style="font-weight:600">${mmHtml((obj || {}).question_text || '—')}</div>${opts((obj || {}).options, ci)}</div>`;
   const card = (x) => {
     const c = x.checks || {}, ci = x.correct_answer_index ?? 0, f = _qrvFlag(c);
     const edge = ['var(--border)', '#f59e0b', '#ef4444'][f];
@@ -819,7 +819,8 @@ async function submitQuizBulkUpload() {
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' });
     // _row = the Excel row number, so skipped rows can be reported back.
     const clean = rows.map((r, i) => ({ ...r, _row: (r.__rowNum__ ?? i + 1) + 1 }))
-      .filter(r => String(r.question_text || r.Question || '').trim());
+      .filter(r => String(r.question_text || r.Question || '').trim())
+      .map(mmRow);
     if (!clean.length) { statusEl.innerHTML = '<span style="color:var(--red)">❌ No question rows found on the Quizzes tab.</span>'; return; }
 
     const norm = t => String(t||'').trim().toLowerCase().replace(/\s+/g,' ');
@@ -1490,6 +1491,20 @@ async function exportQuizAnalytics(format) {
 function escHtml(str) {
   if (!str) return '';
   return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+// Text with formulas (x², H₂O, $\frac{a}{b}$) drawn the way the app shows it; escaped.
+function mmHtml(str) {
+  return window.MitraMath ? MitraMath.html(str) : escHtml(str);
+}
+// Excel rows: shorthand typed in the sheet (x^2, H_2O, sqrt(, ->) becomes real
+// characters in the question, the options A–F and the explanation.
+function mmRow(r) {
+  if (!window.MitraMath) return r;
+  const out = { ...r };
+  for (const k of ['question_text', 'Question', 'A', 'B', 'C', 'D', 'E', 'F', 'Explanation', 'explanation']) {
+    if (typeof out[k] === 'string') out[k] = MitraMath.shorthand(out[k]);
+  }
+  return out;
 }
 // One CSV cell for downloads: quoted, and text starting with = + - @ (or a tab /
 // carriage return) gets a leading ' so Excel shows it instead of running it (CWE-1236).
