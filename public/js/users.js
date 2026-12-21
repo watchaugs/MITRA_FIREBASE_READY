@@ -474,6 +474,55 @@ function refreshComplianceStatus(silent) {
   if (typeof loadComplianceOfficers === 'function') loadComplianceOfficers();
   if (typeof loadConsentCounts === 'function') loadConsentCounts();
   if (typeof loadDataRequests === 'function') loadDataRequests();
+  if (typeof loadProgressBackupSummary === 'function') loadProgressBackupSummary();
+}
+
+// ── Student progress backup (student_progress) ──────────────────────────────
+async function loadProgressBackupSummary() {
+  const el = document.getElementById('pb-summary');
+  if (!el) return;
+  const d = await safeFetch('/api/compliance/progress-backups/summary', { silent: true });
+  if (!d) { el.textContent = 'Summary: national staff only.'; return; }
+  el.textContent = `${d.total} students have a backup · saved in the last day: ${d.last_1d} · last 7 days: ${d.last_7d} · older than 30 days: ${d.older_than_30d}`;
+}
+
+function _pbFmt(iso) {
+  if (!iso) return '—';
+  const t = new Date(iso);
+  return isNaN(t) ? '—' : t.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+async function checkProgressBackup() {
+  const id = (document.getElementById('pb-student-id').value || '').trim();
+  const out = document.getElementById('pb-result');
+  if (!id) { showToast('⚠️ Enter the student ID'); return; }
+  out.textContent = 'Loading…';
+  const d = await safeFetch('/api/compliance/progress-backup/' + encodeURIComponent(id));
+  if (!d) { out.textContent = ''; return; }
+  const b = d.backup;
+  if (!b) {
+    out.innerHTML = '<b>No backup yet.</b> Server quiz attempts: ' + escHtml(String(d.server_quiz_attempts)) + '.';
+    return;
+  }
+  out.innerHTML = '<b>Last saved:</b> ' + escHtml(_pbFmt(b.updated_at))
+    + ' · XP ' + escHtml(String(b.xp)) + ' · streak ' + escHtml(String(b.streak_days))
+    + ' · badges ' + escHtml(String(b.badges)) + ' · quizzes tried ' + escHtml(String(b.quizzes_tried))
+    + ' · lessons watched ' + escHtml(String(b.lessons_watched)) + ' · hero cards ' + escHtml(String(b.hero_cards))
+    + '<br>Server quiz attempts: ' + escHtml(String(d.server_quiz_attempts))
+    + (b.rebuilt_at ? ' · last rebuilt ' + escHtml(_pbFmt(b.rebuilt_at)) : '')
+    + (b.schema < 2 ? ' · <span style="color:#fcd34d">saved by an older app version (no hero cards / lesson XP)</span>' : '');
+}
+
+async function rebuildProgressBackup() {
+  const id = (document.getElementById('pb-student-id').value || '').trim();
+  if (!id) { showToast('⚠️ Enter the student ID'); return; }
+  if (!confirm('Rebuild this student\'s progress from server records?\nIt only raises progress (best quiz scores, lessons and quizzes opened) and is logged.')) return;
+  const d = await safeFetch('/api/compliance/progress-backup/' + encodeURIComponent(id) + '/rebuild', { method: 'POST', body: '{}' });
+  if (!d) return;
+  if (!d.rebuilt) { showToast('ℹ️ ' + (d.message || 'Nothing to rebuild')); return; }
+  const c = d.counts || {};
+  showToast(`✅ Rebuilt: ${c.quizzes || 0} quiz scores, ${c.opened || 0} lessons/quizzes opened. The student gets it at their next sign-in.`);
+  checkProgressBackup();
 }
 
 // ── Student data-requests queue (DPDPA Right to Erasure / data copy) ─────────

@@ -197,10 +197,13 @@ router.get('/dpdpa-report', requirePerm('perm_view_legal'), async (req, res) => 
 // ── Full erasure of one student's personal data (DPDPA right to erasure) ─────
 // Deletes everything the app and the dashboard hold about the student:
 //   quiz_attempts, legacy telemetry_sessions, telemetry_sync/{uid} (all the
-//   app's telemetry batches), student_progress, students, app_users, and the
-//   Firebase sign-in account (phone number). Kept, as proof of erasure: the
+//   app's telemetry batches), app_feedback (their feedback / ratings),
+//   student_progress (the progress backup), students, app_users,
+//   ad_consent_log, and the Firebase sign-in account (phone number). Kept, as
+//   proof of erasure: the
 //   anonymised consent record, the purge_log entry and the data request (with
-//   the name removed). Ad impressions hold no student id, so they stay.
+//   the name removed). Ad impressions and ad engagement hold no student id,
+//   so they stay.
 // Telemetry copied to BigQuery by the analytics "Sync" is erased too
 // (DELETE … WHERE student_id). If Sync never ran there is nothing to delete
 // and nothing is created. The Sync's staging files in the telemetry bucket
@@ -220,11 +223,12 @@ async function deleteWhere(db, collection, uid) {
 }
 
 async function eraseStudent(db, uid) {
-  const out = { quiz_attempts: 0, telemetry_sessions: 0 };
+  const out = { quiz_attempts: 0, telemetry_sessions: 0, feedback: 0 };
   out.quiz_attempts = await deleteWhere(db, 'quiz_attempts', uid);
   out.telemetry_sessions = await deleteWhere(db, 'telemetry_sessions', uid);
+  out.feedback = await deleteWhere(db, 'app_feedback', uid);
   await db.recursiveDelete(db.collection('telemetry_sync').doc(uid)); // + sub-collections
-  for (const c of ['student_progress', 'students', 'app_users']) {
+  for (const c of ['student_progress', 'students', 'app_users', 'ad_consent_log']) {
     await db.collection(c).doc(uid).delete().catch(() => {});
   }
   const dr = await db.collection('data_requests').where('student_id', '==', uid).get();
@@ -300,7 +304,7 @@ router.post('/purge-user', requirePerm('perm_manage_compliance'), async (req, re
       purged_by: req.user.id,
     }, { merge: false });
 
-    const recordsDeleted = erased.quiz_attempts + erased.telemetry_sessions;
+    const recordsDeleted = erased.quiz_attempts + erased.telemetry_sessions + erased.feedback;
 
     // Write purge audit entry
     batch.set(db.collection('purge_log').doc(), {
@@ -327,6 +331,106 @@ router.post('/purge-user', requirePerm('perm_manage_compliance'), async (req, re
     res.status(500).json({ error: 'Purge failed' });
   }
 });
+// ── Progress backup (student_progress/{uid}) ─────────────────────────────────
+// The app uploads a student's progress copy when it changed, at most once per
+// "Progress backup every (days)" (Curriculum → learning settings), and at
+// sign-out / "Save my progress now". These show when a student's copy was last
+// saved, and rebuild a lost copy from server records (lib/progress_rebuild.js).
+const { buildRebuild, mergeRebuild, summarizeProgress } = require('../lib/progress_rebuild');
+
+// The student, if this officer may see them (state officers: own state only).
+async function studentInScope(db, req, uid) {
+  const stu = await db.collection('app_users').doc(uid).get();
+  if (!stu.exists) return null;
+  if (scopeState(req) !== null && !canAccessState(req, (stu.data() || {}).assigned_state)) return null;
+  return stu;
+}
+
+// GET /progress-backups/summary — how many students have a copy, how fresh.
+// Count queries only (no documents read). National staff.
+router.get('/progress-backups/summary', requirePerm('perm_manage_compliance'), async (req, res) => {
+  if (NATIONAL_ONLY(req, res)) return;
+  try {
+    const col = getFirestore().collection('student_progress');
+    const n = async (q) => (await q.count().get()).data().count;
+    const ago = (days) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const [total, d1, d7, d30] = await Promise.all([
+      n(col), n(col.where('updatedAt', '>=', ago(1))),
+      n(col.where('updatedAt', '>=', ago(7))), n(col.where('updatedAt', '>=', ago(30))),
+    ]);
+    res.json({ total, last_1d: d1, last_7d: d7, last_30d: d30, older_than_30d: Math.max(0, total - d30) });
+  } catch (err) {
+    log.error({ err: err.message }, 'Progress backup summary failed');
+    res.status(500).json({ error: 'Could not load the backup summary' });
+  }
+});
+
+// GET /progress-backup/:uid — one student's copy: when saved, what it holds
+// (counts only), and how many quiz attempts the server has for them.
+router.get('/progress-backup/:uid', requirePerm('perm_manage_compliance'), async (req, res) => {
+  try {
+    const uid = String(req.params.uid || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) return res.status(400).json({ error: 'Invalid student id' });
+    const db = getFirestore();
+    if (!(await studentInScope(db, req, uid))) return res.status(404).json({ error: 'Student not found' });
+    const [doc, attempts] = await Promise.all([
+      db.collection('student_progress').doc(uid).get(),
+      db.collection('quiz_attempts').where('student_id', '==', uid).count().get(),
+    ]);
+    res.json({
+      student_id: uid,
+      backup: summarizeProgress(doc.exists ? doc.data() : null),
+      server_quiz_attempts: attempts.data().count,
+    });
+  } catch (err) {
+    log.error({ err: err.message }, 'Progress backup lookup failed');
+    res.status(500).json({ error: 'Could not load the backup' });
+  }
+});
+
+// POST /progress-backup/:uid/rebuild — rebuild what the server can prove
+// (best quiz % per quiz; lessons and quizzes opened) into the copy's
+// `rebuild` field. The app merges it max-wins at the student's next sign-in
+// (or reinstall), so it only ever raises progress. Logged.
+router.post('/progress-backup/:uid/rebuild', requirePerm('perm_manage_compliance'), async (req, res) => {
+  try {
+    const uid = String(req.params.uid || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) return res.status(400).json({ error: 'Invalid student id' });
+    const db = getFirestore();
+    if (!(await studentInScope(db, req, uid))) return res.status(404).json({ error: 'Student not found' });
+
+    const attemptsSnap = await db.collection('quiz_attempts').where('student_id', '==', uid).limit(5000).get();
+    const arEvents = [];
+    try {
+      const batches = await db.collection('telemetry_sync').doc(uid).collection('ar_views').limit(2000).get();
+      for (const b of batches.docs) {
+        const ev = (b.data() || {}).batched_events;
+        if (Array.isArray(ev)) arEvents.push(...ev);
+      }
+    } catch (_) { /* no AR telemetry */ }
+
+    const built = buildRebuild(attemptsSnap.docs.map((d) => d.data()), arEvents);
+    if (!built.counts.quizzes && !built.counts.opened) {
+      return res.json({ success: true, rebuilt: false, counts: built.counts,
+        message: 'The server has no quiz attempts or AR lessons for this student yet.' });
+    }
+    const ref = db.collection('student_progress').doc(uid);
+    const prev = await ref.get();
+    const merged = mergeRebuild(prev.exists ? (prev.data() || {}).rebuild : null, built);
+    // set() without merge on the `rebuild` field only: the rest of the copy
+    // (the phone's own upload) is untouched.
+    await ref.set({ rebuild: { ...merged, counts: built.counts, at: new Date(), by: req.user.id } }, { mergeFields: ['rebuild'] });
+    await db.collection('audit_log').add({
+      action: 'progress_rebuilt', actor: req.user.id,
+      detail: { student_id: uid, counts: built.counts }, created_at: new Date(),
+    });
+    res.json({ success: true, rebuilt: true, counts: built.counts });
+  } catch (err) {
+    log.error({ err: err.message }, 'Progress rebuild failed');
+    res.status(500).json({ error: 'Could not rebuild the progress' });
+  }
+});
+
 router.post('/run-auto-purge', requirePerm('perm_manage_compliance'), async (req, res) => {
   try {
     const db = getFirestore();

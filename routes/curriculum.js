@@ -528,14 +528,24 @@ router.get('/ar-topics', async (req, res) => {
 //   ar_watch_threshold — % of AR narration heard before the quiz unlocks
 //   quiz_mastery_pct   — quiz score that counts as "mastered": unlocks the next
 //                        module in the app, and is the funnel's Mastered column
+//   progress_backup_days — how often (days) a phone may upload the student's
+//                        progress copy (student_progress), and only when it
+//                        changed. 1–30, default 1. One write per change-day
+//                        per student at most.
 const _pct = (v, dflt) => { const n = Number(v); return (n >= 1 && n <= 100) ? Math.round(n) : dflt; };
+const _days = (v, dflt) => { const n = Number(v); return (n >= 1 && n <= 30) ? Math.round(n) : dflt; };
+const LEARNING_LIMITS = { ar_watch_threshold: 100, quiz_mastery_pct: 100, progress_backup_days: 30 };
 async function readLearningRules(db) {
   try {
     const doc = await db.collection('curriculum_settings').doc('rules').get();
     const d = doc.exists ? doc.data() : {};
-    return { ar_watch_threshold: _pct(d.ar_watch_threshold, 85), quiz_mastery_pct: _pct(d.quiz_mastery_pct, 100) };
+    return {
+      ar_watch_threshold: _pct(d.ar_watch_threshold, 85),
+      quiz_mastery_pct: _pct(d.quiz_mastery_pct, 100),
+      progress_backup_days: _days(d.progress_backup_days, 1),
+    };
   } catch (_) {
-    return { ar_watch_threshold: 85, quiz_mastery_pct: 100 };
+    return { ar_watch_threshold: 85, quiz_mastery_pct: 100, progress_backup_days: 1 };
   }
 }
 
@@ -543,19 +553,20 @@ router.get('/learning-settings', async (req, res) => {
   res.json(await readLearningRules(getFirestore()));
 });
 
-// Body: either or both of { ar_watch_threshold, quiz_mastery_pct } (1–100).
+// Body: any of { ar_watch_threshold, quiz_mastery_pct } (1–100) and
+// { progress_backup_days } (1–30).
 router.put('/learning-settings', requirePerm('perm_edit_curriculum'), async (req, res) => {
   try {
     const db = getFirestore();
     const b = req.body || {};
     const upd = {};
-    for (const k of ['ar_watch_threshold', 'quiz_mastery_pct']) {
+    for (const [k, max] of Object.entries(LEARNING_LIMITS)) {
       if (b[k] === undefined) continue;
       const n = Number(b[k]);
-      if (!(n >= 1 && n <= 100)) return res.status(400).json({ error: k + ' must be 1–100' });
+      if (!(n >= 1 && n <= max)) return res.status(400).json({ error: `${k} must be 1–${max}` });
       upd[k] = Math.round(n);
     }
-    if (!Object.keys(upd).length) return res.status(400).json({ error: 'Send ar_watch_threshold and/or quiz_mastery_pct' });
+    if (!Object.keys(upd).length) return res.status(400).json({ error: 'Send ar_watch_threshold, quiz_mastery_pct and/or progress_backup_days' });
     await db.collection('curriculum_settings').doc('rules')
       .set({ ...upd, updated_by: req.user.id, updated_at: new Date() }, { merge: true });
     res.json({ success: true, ...(await readLearningRules(db)) });

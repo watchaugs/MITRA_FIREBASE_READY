@@ -2204,7 +2204,17 @@ async function saveQuizMasteryPct(v) {
   if (d) showToast('✅ Saved. The Learning Funnel uses it from the next ⬇️ Sync / 🔄 Refresh');
 }
 
-// Fill both learning-rule fields with what's saved (was never called, so the
+// Progress backup cadence (days): how often a phone may upload a student's
+// progress copy, only when it changed. Phones pick it up when Learn opens.
+async function saveProgressBackupDays(v) {
+  if (String(v).trim() === '') return;
+  const n = Number(v);
+  if (!(n >= 1 && n <= 30)) return showToast('Enter 1–30');
+  const d = await safeFetch('/api/curriculum/learning-settings', { method: 'PUT', body: JSON.stringify({ progress_backup_days: n }) });
+  if (d) showToast('✅ Saved. Phones use it the next time Learn opens');
+}
+
+// Fill the learning-rule fields with what's saved (was never called, so the
 // AR-watch field always showed its placeholder).
 async function loadArWatchThreshold() {
   const d = await safeFetch('/api/curriculum/learning-settings', { silent: true });
@@ -2212,6 +2222,8 @@ async function loadArWatchThreshold() {
   if (d && el) el.value = d.ar_watch_threshold || 85;
   const mp = document.getElementById('quiz-mastery-pct');
   if (d && mp) mp.value = d.quiz_mastery_pct || 100;
+  const pb = document.getElementById('progress-backup-days');
+  if (d && pb) pb.value = d.progress_backup_days || 1;
 }
 
 // Type-to-confirm delete (no undo window, immediate backend delete).

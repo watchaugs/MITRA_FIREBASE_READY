@@ -1193,6 +1193,8 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
         <input class="inp" id="ar-watch-threshold" type="number" min="1" max="100" placeholder="85" style="width:70px" onblur="saveArWatchThreshold(this.value)">
         <span style="margin-left:12px;font-size:12px;color:var(--text2)" title="Quiz score that counts as mastered: unlocks the next module in the app, and is the Learning Funnel's Mastered column">Quiz % to master a module:</span>
         <input class="inp" id="quiz-mastery-pct" type="number" min="1" max="100" placeholder="100" style="width:70px" onblur="saveQuizMasteryPct(this.value)">
+        <span style="margin-left:12px;font-size:12px;color:var(--text2)" title="How often a phone may upload a student's progress copy (XP, lessons, quizzes, hero cards) so it survives a reinstall. Only when progress changed; at most one write per student per period. 1 = daily.">Progress backup every (days):</span>
+        <input class="inp" id="progress-backup-days" type="number" min="1" max="30" placeholder="1" style="width:70px" onblur="saveProgressBackupDays(this.value)">
       </div>
     </div>
 
@@ -3674,6 +3676,17 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
         <div id="data-requests-list"><div style="font-size:12px;color:var(--text2);padding:8px">Click Refresh to load…</div></div>
       </div>
       <div style="padding:12px;background:var(--bg3);border:1px solid var(--border);border-radius:10px;grid-column:1/-1">
+        <div style="font-size:13px;font-weight:600;margin-bottom:6px">☁️ Student progress backup</div>
+        <div style="font-size:10px;color:var(--text3);margin-bottom:8px">The app saves each student's progress (XP, lessons, quizzes, hero cards) to their account when it changes — at most once per "Progress backup every (days)" in Curriculum — and at sign-out or "Save my progress now". Check when a student's copy was last saved. "Rebuild" restores what the server can prove (best quiz scores; lessons and quizzes opened) after lost progress; it never lowers progress, and the student gets it at their next sign-in. AR watch % and XP are not on the server, so they cannot be rebuilt.</div>
+        <div id="pb-summary" style="font-size:12px;color:var(--text2);margin-bottom:8px">—</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <input id="pb-student-id" class="inp" placeholder="Student ID (Firebase UID)" style="flex:1 1 240px" autocomplete="off">
+          <button class="btn btn-s btn-sm" onclick="checkProgressBackup()">🔎 Check</button>
+          <button class="btn btn-p btn-sm" onclick="rebuildProgressBackup()">♻️ Rebuild from server records</button>
+        </div>
+        <div id="pb-result" style="font-size:12px;color:var(--text2);margin-top:8px"></div>
+      </div>
+      <div style="padding:12px;background:var(--bg3);border:1px solid var(--border);border-radius:10px;grid-column:1/-1">
         <div style="font-size:13px;font-weight:600;margin-bottom:6px">🏠 Change a student's home state (helpdesk)</div>
         <div style="font-size:10px;color:var(--text3);margin-bottom:8px">Only when a family has really moved and has contacted the helpdesk, Grievance Officer or DPO. National staff only; the change and the reason go to the audit log. The student sees the new state the next time the app starts.</div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
@@ -4168,4 +4181,4 @@ body.theme-deepvoid .tn.on   { background: rgba(224,64,251,.15); border-color: r
 </div><!-- /.body-wrap -->
 </div><!-- /.app -->
 </body>
-</html>
+</html>
