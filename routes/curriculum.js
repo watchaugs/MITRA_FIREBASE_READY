@@ -247,6 +247,8 @@ async function buildStateManifest(db, stateCode, stateName) {
                  video_default_view: a.video_default_view || null,
                  chroma_enabled: a.chroma_enabled === true, chroma_color: a.chroma_color || null,
                  ar_mode: a.ar_mode || null,
+                 // Life-size walk-in model: { space: [w, l] } (metres), else null.
+                 walk_in: a.walk_in || null,
                  // Release rule (now / date / per state): checked when the manifest is
                  // served (see servedManifest), so a dated release opens on time and a
                  // per-state hold keeps other states out. Removed before sending.

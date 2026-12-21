@@ -8,6 +8,7 @@ const path    = require('path');
 const { v4: uuidv4 } = require('uuid');
 const { getFirestore } = require('../lib/firebase');
 const { compressGlb, MODEL_SPECS, estimateOutputs, QUALITY_PRESETS } = require('../lib/draco');
+const { readWalkIn } = require('../lib/walk_in');
 const { toGlb, needsConversion } = require('../lib/modelConvert');
 const storage          = require('../lib/storage');
 const { authenticate, requirePerm } = require('../middleware/auth');
@@ -221,6 +222,8 @@ router.post('/upload', requirePerm('perm_upload_unity'),
       unity_url,
       flutter_url,
       native_url,
+      // Life-size walk-in model ({ space: [w, l] } from the GLB's own marker).
+      walk_in: compression ? readWalkIn(compression.native) : null,
     };
 
     try {
@@ -539,6 +542,8 @@ router.post('/upload-rich', requirePerm('perm_upload_unity'),
       unity_url,
       flutter_url,
       native_url,
+      // Life-size walk-in model ({ space: [w, l] } from the GLB's own marker).
+      walk_in: compression ? readWalkIn(compression.native) : null,
       // ── New AR fields consumed by the in-app engine ──
       target_image_url,
       audio_url,
@@ -658,6 +663,7 @@ router.get('/topics', async (req, res) => {
       chroma_enabled:   r.chroma_enabled   === true,
       chroma_color:     r.chroma_color     || null,
       ar_mode:          r.ar_mode          || null,
+      walk_in:          r.walk_in          || null,
     })));
   } catch (err) {
     log.error({ err: err.message }, 'Failed to load AR topics');
@@ -1118,6 +1124,7 @@ router.post('/assets/:id/replace', requirePerm('perm_upload_unity'),
         // ?v= makes phones fetch the new file (the old one is cached for a year).
         const v = `?v=${Date.now()}`;
         await ref.set({ flutter_url: pub(`ar_assets/${id}_lite.glb`) + v, native_url: pub(`ar_assets/${id}_native.glb`) + v,
+          walk_in: readWalkIn(compression.native),
           file_format: 'glb', updated_at: new Date() }, { merge: true });
         await invalidateManifests(db);
         return res.json({ message: 'Model replaced', id });
@@ -1227,7 +1234,8 @@ router.post('/assets/:id/regenerate', requirePerm('perm_upload_unity'), caught(a
       const compression = await compressGlb(await readKey(okey), { quality: req.body.quality });
       await storage.putRaw(compression.flutter, `ar_assets/${id}_lite.glb`,   { contentType: 'model/gltf-binary' });
       await storage.putRaw(compression.native,  `ar_assets/${id}_native.glb`, { contentType: 'model/gltf-binary' });
-      await ref.set({ updated_at: new Date() }, { merge: true });
+      // Also records walk_in for a walk-in model uploaded before it was detected.
+      await ref.set({ walk_in: readWalkIn(compression.native), updated_at: new Date() }, { merge: true });
       await invalidateManifests(db);
       return res.json({ message: 'Model regenerated from original', id });
     }
